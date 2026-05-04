@@ -1,4 +1,5 @@
 import numpy as np
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import matplotlib.animation
@@ -10,6 +11,7 @@ import functions as fn
 import os
 import time
 from datetime import datetime
+from typing import cast
 from Helper import (
     LearningCurvePlot,
     smooth,
@@ -32,7 +34,7 @@ class TSPAgentPlot:
             self.ax.set_ylabel('Pole Angle (radians)')      
             visplt.rcParams['figure.figsize'] = (8,6) # set default figure size
             visplt.rcParams['animation.embed_limit'] = (1000*1000)*10*10  # 100 MB
-            visplt.rcParamsDefault.update(visplt.rcParams) 
+            mpl.rcParamsDefault.update(visplt.rcParams)
             visplt.rc('font', size=14)
             visplt.rc('axes', labelsize=14, titlesize=14)
             visplt.rc('legend', fontsize=14)
@@ -117,7 +119,7 @@ class TSPAgentPlot:
 
     def test_one_episode(self, env, policy=None): # Test one episode of the environment with the given policy, and return the animation and number of steps.
         if policy is None:
-            policy = self.test_policy
+            policy = globals().get("test_policy")
         if isinstance(policy, str):
             policy = getattr(self, policy, None) or globals().get(policy)
         if not callable(policy):
@@ -232,18 +234,37 @@ def run_selected_experiments(
     n_timesteps = int(gc.get("n_timesteps", 100000))
     eval_interval = int(gc.get("eval_interval", 250))
     max_episode_length = int(gc.get("max_episode_length", 500))
-    
+    base_seed = int(gc.get("base_seed", 42))
+    curve_plot = gc.get("curve_plot", False)
+    animation_plot = gc.get("animation_plot", False)
+    tsp_matrix = gc.get("tsp_matrix", None)
+
     optimal_episode_return = max_episode_length
     # optimal_episode_return = gc.get("optimal_episode_return")
     # if optimal_episode_return is None:
     #     print("Warning: optimal_episode_return is not set in global_config. Defaulting to max_episode_length.")
     #     optimal_episode_return = max_episode_length
     optimal_episode_return = float(optimal_episode_return)
-    
-    base_seed = int(gc.get("base_seed", 42))
-    curve_plot = gc.get("curve_plot", False)
-    animation_plot = gc.get("animation_plot", False)
-    tsp_matrix = gc.get("tsp_matrix", None)
+
+    plot_as_cost = tsp_matrix is not None
+    if plot_as_cost:
+        from TSP_DP_Agent import TSP_DP_Agent
+
+        tsp_duration_matrix = np.asarray(tsp_matrix, dtype=float)
+        tsp_env = environ.TSPEnvironment(
+            tsp_duration_matrix,
+            potential_uncertainty_matrix=np.zeros_like(tsp_duration_matrix, dtype=float),
+            uncertain_routes=[],
+            uncertainty_scale=0.0,
+            uncertainty_symmetric=False,
+            seed=base_seed,
+        )
+        tsp_agent = TSP_DP_Agent(tsp_env)
+        optimal_episode_value, _ = tsp_agent.solve(method="bottom_up", max_tours=1)
+    else:
+        optimal_episode_value = float(optimal_episode_return)
+
+    optimal_plot_value = float(optimal_episode_value)
 
     # Optional: use one of the trained algorithms' output curve as the benchmark
     # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
@@ -373,10 +394,12 @@ def run_selected_experiments(
         window = int(window)
         is_not_smoothed = window <= 1
         if benchmark_returns_raw is not None:
-            benchmark_returns = _apply_optional_smoothing(
-                np.asarray(benchmark_returns_raw, dtype=np.float32), window
-            )
-            benchmark_returns = np.minimum(benchmark_returns, float(optimal_episode_return))
+            benchmark_values = np.asarray(benchmark_returns_raw, dtype=np.float32)
+            if plot_as_cost:
+                benchmark_values = -benchmark_values
+            benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
+            if not plot_as_cost:
+                benchmark_returns = np.minimum(benchmark_returns, float(optimal_plot_value))
             pc_benchmark_steps = benchmark_steps
         else:
             benchmark_returns = None
@@ -385,25 +408,22 @@ def run_selected_experiments(
             plot_obj = LearningCurvePlot(title=f"{title_tag} - not smoothed plot")
         else:
             plot_obj = LearningCurvePlot(title=f"{title_tag} - smoothed plot")
+        if plot_as_cost:
+            plot_obj.ax.set_ylabel("Total cost")
         plot_configs.append({
             "window": window,
             "is_not_smoothed": is_not_smoothed,
             "plot": plot_obj,
             "benchmark_steps": pc_benchmark_steps,
             "benchmark_returns": benchmark_returns,
+            "y_max": float(optimal_plot_value),
         })
-
-    # ── Allocate top headroom for legend ──
-    expected_legend_entries = len(all_setting_jobs) + 2
-    legend_headroom = max(90, 80 + 20 * expected_legend_entries)*max_episode_length / 500.0
-    for pc in plot_configs:
-        pc["plot"].set_ylim(0, max_episode_length + legend_headroom)
 
     # ── Load existing results or run experiments (per algorithm) ──
     data_sheets_dir = "data sheets"
     os.makedirs(data_sheets_dir, exist_ok=True)
 
-    setting_results = [None] * len(all_setting_jobs)
+    setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = [None] * len(all_setting_jobs)
     algo_filenames = {}    # algo_upper -> base_filename
     algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
     pending_settings = []  # (global_idx, job) — need to be computed
@@ -574,15 +594,22 @@ def run_selected_experiments(
         curve_label = job["curve_label"]
         for pc in plot_configs:
             window = int(pc["window"])
-            lc_w = _apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window)
-            lc_std_w = _apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window)
-            y_cap = float(optimal_episode_return)
-            lc_w = np.minimum(lc_w, y_cap)
+            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
+            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            if plot_as_cost:
+                plot_values = -lc_w
+                y_cap = None
+            else:
+                plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                y_cap = float(optimal_plot_value)
             plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps, lc_w, label=curve_label)
+            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label)
+            if plot_values.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
             if shade_ci:
                 plot_obj.add_shaded_ci(
-                    timesteps, lc_w, lc_std_w, n=n_repetitions,
+                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=n_repetitions,
                     alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
                     y_upper_cap=y_cap,
                 )
@@ -595,16 +622,23 @@ def run_selected_experiments(
         curve_label = curve_info["curve_label"]
         for pc in plot_configs:
             window = int(pc["window"])
-            lc_w = _apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window)
-            lc_std_w = _apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window)
-            y_cap = float(optimal_episode_return)
-            lc_w = np.minimum(lc_w, y_cap)
+            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
+            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            if plot_as_cost:
+                plot_values = -lc_w
+                y_cap = None
+            else:
+                plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                y_cap = float(optimal_plot_value)
             plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps, lc_w, label=curve_label, ls="solid")
+            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label, ls="solid")
+            if plot_values.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
             if shade_ci and "n_repetitions" in curve_info:
                 plot_obj.add_shaded_ci(
-                    timesteps, lc_w, lc_std_w,
-                    n=curve_info.get("n_repetitions", n_repetitions),
+                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(),
+                    n=int(curve_info.get("n_repetitions", n_repetitions)),
                     alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
                     y_upper_cap=y_cap,
                 )
@@ -613,11 +647,21 @@ def run_selected_experiments(
     for pc in plot_configs:
         plot_obj = pc["plot"]
         if pc.get("benchmark_steps") is not None and pc.get("benchmark_returns") is not None:
+            benchmark_steps_arr = cast(np.ndarray, np.array(pc["benchmark_steps"], dtype=np.int32, copy=False))
+            benchmark_returns_arr = cast(np.ndarray, np.array(pc["benchmark_returns"], dtype=np.float32, copy=False))
             plot_obj.ax.plot(
-                pc["benchmark_steps"], pc["benchmark_returns"],
+                benchmark_steps_arr.tolist(), benchmark_returns_arr.tolist(),
                 label=benchmark_name, ls=":", c="gray",
             )
-        plot_obj.add_hline(optimal_episode_return, label="TSP optimum")
+            if benchmark_returns_arr.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(benchmark_returns_arr)))
+        plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
+        pc["y_max"] = max(pc["y_max"], float(optimal_plot_value))
+
+    expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
+    legend_headroom = max(90, 80 + 20 * expected_legend_entries)
+    for pc in plot_configs:
+        pc["plot"].set_ylim(0, pc["y_max"] + legend_headroom)
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
     
@@ -630,7 +674,6 @@ def run_selected_experiments(
     # ── Optional animation (uses last REINFORCE episode if available) ──
     if animation_plot and "REINFORCE" in [e.upper() for e in experiments]:
         from REINFORCE import REINFORCE_Agent, run_reinforce
-        from Agent import trained_nn_policy
 
         rc = reinforce_config or {}
         actor_hidden_nn = np.asarray(rc.get("actor_hidden_nn", np.array([32, 32])), dtype=np.int32)
@@ -684,6 +727,14 @@ def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
     if window >= 3:
         return smooth(learning_curve, window)
     return learning_curve
+
+
+def trained_nn_policy(model, obs):
+    """Select the greedy TSP action from a trained policy network."""
+    with torch.no_grad():
+        state = torch.as_tensor(obs, dtype=torch.float32)
+        logits = model(state)
+    return int(torch.argmax(logits).item())
 
 
 def _load_benchmark_curve(
