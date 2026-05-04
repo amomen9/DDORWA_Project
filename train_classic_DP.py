@@ -11,7 +11,7 @@ import tracemalloc
 
 import numpy as np
 
-from Agent import TSPAgentDP
+from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour, subsets_of_size
 
@@ -483,7 +483,7 @@ def run_single_DP_experiment(
         uncertainty_symmetric=uncertainty_symmetric,
         seed=seed,
     )
-    agent = TSPAgentDP(env)
+    agent = TSP_DP_Agent(env)
 
     start = time.perf_counter()
     cost, tours = agent.solve(method=method, max_tours=max_tours)
@@ -643,7 +643,7 @@ def run_DP_experiment(
             uncertainty_symmetric=uncertainty_symmetric,
             seed=seed,
         )
-        avg_agent = TSPAgentDP(avg_env)
+        avg_agent = TSP_DP_Agent(avg_env)
         avg_cost, avg_tours = avg_agent.solve(method=method, max_tours=max_tours)
         avg_solution_source = "direct solve on averaged stochastic matrix"
 
@@ -686,13 +686,13 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
     results = []
     for n in sizes:
         env = TSPEnvironment.random_instance(n, seed=seed)
-        agent = TSPAgentDP(env)
+        agent = TSP_DP_Agent(env)
 
         print(f"\n{'=' * 65}")
         print(f"  Random instance  n={n}  (seed={seed}, method={method})")
         print(f"{'=' * 65}")
 
-        est = TSPAgentDP.dp_memory_estimation(n, method=method)
+        est = TSP_DP_Agent.dp_memory_estimation(n, method=method)
         tracemalloc.start()
         start = time.perf_counter()
         try:

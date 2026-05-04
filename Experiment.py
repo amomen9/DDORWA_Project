@@ -16,7 +16,7 @@ _reconfigure = getattr(sys.stdout, "reconfigure", None)
 if _reconfigure is not None:
     _reconfigure(encoding="utf-8")
 
-from Agent import TSPAgentDP
+from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
 from train_classic_DP import run_DP_experiment
@@ -27,13 +27,13 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
     results = []
     for n in sizes:
         env = TSPEnvironment.random_instance(n, seed=seed)
-        agent = TSPAgentDP(env)
+        agent = TSP_DP_Agent(env)
 
         print(f"\n{'=' * 65}")
         print(f"  Random instance  n={n}  (seed={seed}, method={method})")
         print(f"{'=' * 65}")
 
-        est = TSPAgentDP.dp_memory_estimation(n, method=method)
+        est = TSP_DP_Agent.dp_memory_estimation(n, method=method)
         tracemalloc.start()
         start = time.perf_counter()
         try:
