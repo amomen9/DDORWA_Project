@@ -424,3 +424,5 @@ temp*
 test.*
 
 tempCodeRunnerFile.*
+verify_output.*
+out.*
