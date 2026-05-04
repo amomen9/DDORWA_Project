@@ -168,8 +168,8 @@ class Value_NN(nn.Module):      # This is neural network for the critic (Values 
 
 ################[ Policy_NN Class              ]################
 class Policy_NN(nn.Module):
-    def __init__(self, nn_hidden_layer_widths=np.array([5])):     # nn_depth is the total number of layers (input + hidden + output), and nn_hidden_layer_widths are the input and output sizes of all layers in depth order (the first number is for the input and the last number is for the output). For example, if nn_depth=3 and nn_hidden_layer_widths=[5, 5], then the network will have an input layer of size 4 (the state dimension), a hidden layer of size 5, another hidden layer of size 5, and an output layer of size 1 (the action dimension).
-        super().__init__()        
+    def __init__(self, nn_hidden_layer_widths=np.array([5]), output_size=1):     # output_size: 1 for binary (Bernoulli) actions, n_actions for categorical TSP next-city selection.
+        super().__init__()
         hidden_widths = np.asarray(nn_hidden_layer_widths, dtype=np.int32).tolist()
         if len(hidden_widths) == 0:
             raise ValueError("nn_hidden_layer_widths must contain at least one hidden-layer width")
@@ -180,7 +180,7 @@ class Policy_NN(nn.Module):
             layers.append(nn.Linear(input_layer_size, int(width)))
             layers.append(nn.ReLU())
             input_layer_size = int(width)
-        layers.append(nn.Linear(input_layer_size, 1))    # 1 is the output layer size (action dimension). Is always 1 for TSP REINFORCE algorithm, but we keep it here for generality and readability.
+        layers.append(nn.Linear(input_layer_size, output_size))
         self.net = nn.Sequential(*layers)
 
     def forward(self, state):
@@ -243,6 +243,18 @@ def run_selected_experiments(
     base_seed = int(gc.get("base_seed", 42))
     curve_plot = gc.get("curve_plot", False)
     animation_plot = gc.get("animation_plot", False)
+    tsp_matrix = gc.get("tsp_matrix", None)
+
+    # Optional: use one of the trained algorithms' output curve as the benchmark
+    # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
+    # named algorithm is force-included in `experiments` (so its results are
+    # available to use as benchmark), and CSV benchmark loading is skipped.
+    baseline_model = gc.get("baseline_model", None)
+    baseline_algo_upper = str(baseline_model).upper() if baseline_model else None
+    if baseline_algo_upper is not None:
+        already_listed = {str(e).upper() for e in experiments}
+        if baseline_algo_upper not in already_listed:
+            experiments = list(experiments) + [baseline_algo_upper]
 
     start_time = time.perf_counter()
     start_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -337,12 +349,22 @@ def run_selected_experiments(
         all_setting_jobs.extend(jobs)
 
     # ── Load benchmark ──
-    benchmark_steps, benchmark_returns_raw = _load_benchmark_curve(
-        benchmark_curve=benchmark_curve,
-        project_eval_interval=eval_interval,
-        project_n_timesteps=n_timesteps,
-        episode_return_column="Episode_Return",
-    )
+    # When `baseline_model` is set, the baseline curve is taken from that
+    # algorithm's training result later (after the experiments run); skip
+    # the CSV path here and defer benchmark resolution.
+    if baseline_algo_upper is None:
+        benchmark_steps, benchmark_returns_raw = _load_benchmark_curve(
+            benchmark_curve=benchmark_curve,
+            project_eval_interval=eval_interval,
+            project_n_timesteps=n_timesteps,
+            episode_return_column="Episode_Return",
+        )
+    else:
+        benchmark_steps, benchmark_returns_raw = None, None
+        # Default the benchmark legend label to the source algorithm if the
+        # caller didn't override `benchmark_name` themselves.
+        if "benchmark_name" not in gc:
+            benchmark_name = f"{baseline_algo_upper} baseline"
 
     # ── Prepare one plot per smoothing window ──
     title_tag = " + ".join(experiments)
@@ -350,10 +372,15 @@ def run_selected_experiments(
     for window in plot_smoothing_windows:
         window = int(window)
         is_not_smoothed = window <= 1
-        benchmark_returns = _apply_optional_smoothing(
-            np.asarray(benchmark_returns_raw, dtype=np.float32), window
-        )
-        benchmark_returns = np.minimum(benchmark_returns, float(optimal_episode_return))
+        if benchmark_returns_raw is not None:
+            benchmark_returns = _apply_optional_smoothing(
+                np.asarray(benchmark_returns_raw, dtype=np.float32), window
+            )
+            benchmark_returns = np.minimum(benchmark_returns, float(optimal_episode_return))
+            pc_benchmark_steps = benchmark_steps
+        else:
+            benchmark_returns = None
+            pc_benchmark_steps = None
         if is_not_smoothed:
             plot_obj = LearningCurvePlot(title=f"{title_tag} - not smoothed plot")
         else:
@@ -362,7 +389,7 @@ def run_selected_experiments(
             "window": window,
             "is_not_smoothed": is_not_smoothed,
             "plot": plot_obj,
-            "benchmark_steps": benchmark_steps,
+            "benchmark_steps": pc_benchmark_steps,
             "benchmark_returns": benchmark_returns,
         })
 
@@ -468,6 +495,7 @@ def run_selected_experiments(
             max_episode_length=max_episode_length,
             base_seed=base_seed,
             setting_results=setting_results,
+            tsp_matrix=tsp_matrix,
         )
 
     # ── Pass 3: save newly computed results per algo to excel files, algo_upper: algorithm name uppercased ──
@@ -489,6 +517,22 @@ def run_selected_experiments(
                 algo_results_to_save,
                 format_sheets=format_sheets,
             )
+
+    # ── Resolve baseline curve from a trained algorithm if requested ──
+    # When `baseline_model` is set, take the first setting's mean curve of the
+    # named algorithm and use it as the benchmark in every smoothing-window plot.
+    if baseline_algo_upper is not None and baseline_algo_upper in algo_jobs:
+        off = algo_job_offsets.get(baseline_algo_upper, 0)
+        baseline_result = setting_results[off] if off < len(setting_results) else None
+        if baseline_result is not None:
+            lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result
+            benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
+            benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
+            for pc in plot_configs:
+                smoothed = _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"]))
+                smoothed = np.minimum(smoothed, float(optimal_episode_return))
+                pc["benchmark_steps"] = benchmark_steps
+                pc["benchmark_returns"] = smoothed
 
     # Collect all generated filenames for this run (used to skip in extra-curve loading)
     current_basenames = set(f"{fn}.xlsx" for fn in algo_filenames.values())
@@ -568,10 +612,11 @@ def run_selected_experiments(
     # ── Add benchmark + optimum to each plot ──
     for pc in plot_configs:
         plot_obj = pc["plot"]
-        plot_obj.ax.plot(
-            pc["benchmark_steps"], pc["benchmark_returns"],
-            label=benchmark_name, ls=":", c="gray",
-        )
+        if pc.get("benchmark_steps") is not None and pc.get("benchmark_returns") is not None:
+            plot_obj.ax.plot(
+                pc["benchmark_steps"], pc["benchmark_returns"],
+                label=benchmark_name, ls=":", c="gray",
+            )
         plot_obj.add_hline(optimal_episode_return, label="TSP optimum")
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
@@ -716,6 +761,8 @@ def average_over_repetitions(
     base_seed=42,
     plot_smoothing_window=None,
     return_raw=False,
+    tsp_matrix=None,
+    TN_step=10,
 ):
     """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
 
@@ -754,6 +801,8 @@ def average_over_repetitions(
                         n_repetitions=n_repetitions,
                         enable_progress_bar=False,
                         shared_step_counter=step_counters[rep],
+                        tsp_matrix=tsp_matrix,
+                        TN_step=TN_step,
                     )
                     future_to_rep[future] = rep
 
@@ -812,6 +861,8 @@ def average_over_repetitions(
                 rep_index=rep,
                 n_repetitions=n_repetitions,
                 enable_progress_bar=True,
+                tsp_matrix=tsp_matrix,
+                TN_step=TN_step,
             )
             returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
             if timesteps is None:
@@ -859,25 +910,37 @@ def _run_single_repetition(
     n_agent_state_elements=4,
     n_actions=2,
     TN_step=10,
+    tsp_matrix=None,
 ):
-    """Run one training repetition (pickle-safe for ProcessPoolExecutor)."""
+    """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
+
+    Dispatches to the new TSP-specific agents + step-based loops in
+    ``TSP_train_<algo>.py``. When ``tsp_matrix`` is provided, the env is
+    built from that fixed duration matrix; otherwise a random 4-city
+    instance is used.
+    """
 
     import torch
     import Environment as environ
 
     torch.manual_seed(run_seed)
 
-    if method == "REINFORCE":
-        from REINFORCE import REINFORCE_Agent, run_reinforce
+    if tsp_matrix is not None:
+        env = environ.TSPEnvironment.from_matrix(np.asarray(tsp_matrix, dtype=float))
+    else:
+        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
 
-        agent = REINFORCE_Agent(
+    if method == "REINFORCE":
+        from TSP_REINFORCE_Agent import TSP_REINFORCE_Agent
+        from TSP_train_REINFORCE import run_TSP_reinforce
+
+        agent = TSP_REINFORCE_Agent(
+            env,
             actor_hidden_nn=actor_hidden_nn,
             actor_lr=actor_lr,
             gamma=gamma,
-            use_critic=False,
         )
-        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
-        rep_returns, rep_timesteps = run_reinforce(
+        rep_returns, rep_timesteps = run_TSP_reinforce(
             agent,
             env,
             n_timesteps=n_timesteps,
@@ -885,20 +948,22 @@ def _run_single_repetition(
             truncation_step=max_episode_length,
             enable_progress_bar=enable_progress_bar,
             progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
         )
     elif method == "ac":
-        from AC import AC_Agent, run_ac
+        from TSP_AC_Agent import TSP_AC_Agent
+        from TSP_train_AC import run_TSP_ac
 
-        agent = AC_Agent(
+        agent = TSP_AC_Agent(
+            env,
             actor_hidden_nn=actor_hidden_nn,
             critic_hidden_nn=critic_hidden_nn,
             actor_lr=actor_lr,
             critic_lr=critic_lr,
             gamma=gamma,
         )
-        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
-        rep_returns, rep_timesteps = run_ac(
+        rep_returns, rep_timesteps = run_TSP_ac(
             agent,
             env,
             n_timesteps=n_timesteps,
@@ -909,20 +974,19 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
         )
     elif method == "a2c":
-        from A2C import A2C_Agent, run_a2c
+        from TSP_A2C_Agent import TSP_A2C_Agent
+        from TSP_train_A2C import run_TSP_a2c
 
-        agent = A2C_Agent(
-            critic_lr=critic_lr,
-            critic_hidden_nn=critic_hidden_nn,
-            TN_step=TN_step,
-            n_actions=n_actions,
-            n_agent_state_elements=n_agent_state_elements,
+        agent = TSP_A2C_Agent(
+            env,
             actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
             actor_lr=actor_lr,
+            critic_lr=critic_lr,
             gamma=gamma,
+            TN_step=TN_step,
         )
-        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
-        rep_returns, rep_timesteps = run_a2c(
+        rep_returns, rep_timesteps = run_TSP_a2c(
             agent,
             env,
             n_timesteps=n_timesteps,
