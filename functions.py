@@ -598,9 +598,7 @@ def run_selected_experiments(
             actor_lr=float(actor_lr[0]),
             gamma=gamma,
         )
-        test_env = environ.TSPEnvironment(
-            max_episode_length=max_episode_length, render_mode="rgb_array",
-        )
+        test_env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
         run_reinforce(agent, test_env, n_timesteps=n_timesteps,
                       eval_interval=eval_interval, truncation_step=max_episode_length)
         anim = TSPAgentPlot(
@@ -626,7 +624,7 @@ def run_selected_experiments(
 ################[ Main Execution Block             ]################
 if __name__ == "__main__":
     base_seed = 47
-    env=environ.TSPEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
+    env=environ.TSPEnvironment.random_instance(4, seed=base_seed)
     plot=fn.TSPAgentPlot(env, title="Test TSP Agent Plot", curve_plot=False)
     preview_animation = plot.test_one_episode(env=env, policy="test_policy")
     plt.show()
@@ -878,10 +876,7 @@ def _run_single_repetition(
             gamma=gamma,
             use_critic=False,
         )
-        env = environ.TSPEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
+        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
         rep_returns, rep_timesteps = run_reinforce(
             agent,
             env,
@@ -902,10 +897,7 @@ def _run_single_repetition(
             critic_lr=critic_lr,
             gamma=gamma,
         )
-        env = environ.TSPEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
+        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
         rep_returns, rep_timesteps = run_ac(
             agent,
             env,
@@ -929,10 +921,7 @@ def _run_single_repetition(
             actor_lr=actor_lr,
             gamma=gamma,
         )
-        env = environ.TSPEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
+        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
         rep_returns, rep_timesteps = run_a2c(
             agent,
             env,
