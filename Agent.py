@@ -1,127 +1,309 @@
-
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
-Stochastic TSP training experiment,
-Leiden University, The Netherlands
+Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
 
+Implements both bottom-up (Section 5.3, Ref: slides 16-17) and
+top-down (Section 5.4, Ref: slides 19-21) approaches.
+Finds ALL optimal tours (up to a configurable limit).
 """
 
-import numpy as np
-import torch
-import torch.nn as nn
-import Environment
-import functions as fn
+from mylibrary import subsets_of_size, format_tour
+
+_EPS = 1e-9  # tolerance for floating-point cost comparison
 
 
+class TSPAgentDP:
+    """Solves TSP exactly using the Held-Karp DP algorithm."""
 
+    def __init__(self, env):
+        self.env = env
+        self.n = env.get_num_cities()
+        self.duration_matrix = getattr(env, "stochastic_duration_matrix", None)
+        if self.duration_matrix is None:
+            self.duration_matrix = getattr(env, "duration_matrix", getattr(env, "dist", None))
+        if self.duration_matrix is None:
+            raise ValueError("Environment must expose a duration_matrix.")
+        self.dist = self.duration_matrix
+        self.optimal_cost = None
+        self.optimal_tours = []
 
-# Begin Class BaseAgent ##########################################################################
-class BaseAgent:
-    """Base agent for policy-gradient methods on TSP.
+    def solve(self, method="bottom_up", max_tours=1000):
+        """Solve the TSP instance.
 
-    Subclasses (REINFORCE, AC, A2C, A3C) must override `update()`.
+        Parameters
+        ----------
+        method : str
+            "bottom_up" (Section 5.3, Ref: slides 16-17) or
+            "top_down" (Section 5.4, Ref: slides 19-21).
+        max_tours : int
+            Maximum number of optimal tours to enumerate.
 
-    The actor is a Policy_NN (sigmoid curve output → P(action=1|s)).
-    The critic is a Value_NN:
-        - V_phi(s) for advantage-based methods (AC, A2C, A3C)
-        - Q_phi(s) when an explicit Q critic is desired (Like DQN - Optional for this project)
-    """
-
-    def __init__(self, actor_hidden_nn=np.array([16, 16]),
-                 critic_hidden_nn=np.array([64, 64]),
-                 actor_lr=0.001, critic_lr=0.001,
-                 gamma=0.99, use_critic=False, critic_type='V'):
-        # Actor (policy network pi_theta)
-        self.actor = fn.Policy_NN(nn_hidden_layer_widths=actor_hidden_nn)
-        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=actor_lr)
-
-        # Do not use critic for REINFORCE (use_critic=False), but set up critic network and optimizer if critic methods are used (AC, A2C, A3C - use_critic=True). 
-        self.use_critic = use_critic
-        # The critic_type determines whether it's a state-value (V) or action-value (Q) critic.
-        self.critic_type = critic_type  # 'V' for state-value (AC, A2C, A3C), 'Q' for action-value (explicit Q critic)
-        
-        if use_critic:
-            # Critic (V_phi or Q_phi)
-            output_size = 1 if critic_type == 'V' else 2  # Q outputs one value per action
-            self.critic = fn.Value_NN(nn_hidden_layer_widths=critic_hidden_nn, output_size=output_size)
-            self.critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=critic_lr)
+        Returns
+        -------
+        (optimal_cost, list_of_tours)
+        """
+        if method == "bottom_up":
+            return self._solve_bottom_up(max_tours)
+        elif method == "top_down":
+            return self._solve_top_down(max_tours)
         else:
-            self.critic = None
-            self.critic_optimizer = None
+            raise ValueError(f"Unknown method: {method}")
 
-        self.gamma = gamma
+    # ------------------------------------------------------------------
+    # Bottom-up DP  (Section 5.3, Ref: slides 16-17)
+    # ------------------------------------------------------------------
 
-    def select_action(self, obs):
-        """Sample action from pi_theta(s). Returns (action, log_prob)."""
-        state = torch.as_tensor(obs, dtype=torch.float32)
-        logit = self.actor(state)
-        prob = torch.sigmoid(logit)
-        durn = torch.distributions.Bernoulli(probs=prob)
-        action = durn.sample()
-        log_prob = durn.log_prob(action)
-        return int(action.item()), log_prob.squeeze()
+    def _solve_bottom_up(self, max_tours=1000):
+        """
+        Bottom-up (iterative) Held-Karp algorithm.
 
-    ###### !!! Only for critic-based methods (AC, A2C, A3C) !!! ######
-    def get_value(self, obs):  # Get V_phi(s) or Q_phi(s) from the critic network, depending on critic_type. Returns a scalar value (V) or a vector of action values (Q). If no critic is used, returns 0.0.
-        """Get either V_phi(s) or Q_phi(s) from the critic network, depending on critic_type. Returns a scalar value (V) or a vector of action values (Q). If no critic is used, returns 0.0."""
-        if self.critic is None:
-            return torch.tensor(0.0)
-        state = torch.as_tensor(obs, dtype=torch.float32)
-        return self.critic(state).squeeze()
+        Reference: Section 5.3, slides 16-17.
 
-    ### Every method (REINFORCE, AC, A2C, A3C) must implement its own update() method ###
-    def update(self, **kwargs):
-        raise NotImplementedError('Subclasses must implement their specific update method')
+        State  : (S, l)  where  S ⊆ {1,…,n-1},  l ∈ S
+        Meaning: minimum-cost path from city 0 visiting every city in S,
+                 ending at city l.
 
-    def compute_discounted_returns(self, rewards):
-        """Compute G_t = sum_{k=0}^{T-t-1} gamma^k * r_{t+k} for each timestep."""
-        T = len(rewards)
-        returns = torch.zeros(T)
-        G = 0.0
-        for t in reversed(range(T)):    # reversed, so that the latter is the reward, the more it would be multiplied by the discount factor, so that rewards in the far future have less impact on the return than rewards in the near future.
-            G = rewards[t] + self.gamma * G
-            returns[t] = G
-        return returns
+        Base case   : C({l}, l) = dist[0][l]
+        Recurrence  : C(S, l)  = min_{m ∈ S\\{l}} { C(S\\{l}, m) + dist[m][l] }
+        Final answer: min_{l}  { C({1,…,n-1}, l) + dist[l][0] }
+        """
+        n = self.n
+        dist = self.duration_matrix
+        INF = float("inf")
 
-    def evaluate(self, n_eval_episodes=30, max_steps=500):
-        """Evaluate current policy greedily (deterministic: P >= 0.5 → action 1)."""
-        # create a new environment instance for evaluation (to avoid interfering with training env). Set render_mode to None for faster evaluation. You can set it to "rgb_array" if you want to visualize the evaluation episodes (but this will be slower).
-        env= Environment.TSPEnvironment(max_episode_length=max_steps, render_mode=None)  # Create a new environment instance for evaluation (to avoid interfering with training env). Set render_mode to None for faster evaluation. You can set it to "rgb_array" if you want to visualize the evaluation episodes (but this will be slower). 
-        total_returns = []
-        for _ in range(n_eval_episodes):
-            obs, _ = env.reset()
-            ep_return = 0.0
-            for _ in range(max_steps):
-                with torch.no_grad():
-                    state = torch.as_tensor(obs, dtype=torch.float32)
-                    logit = self.actor(state)
-                    prob = torch.sigmoid(logit).item()
-                action = 1 if prob >= 0.5 else 0
-                obs, reward, done, truncated, info = env.step(action)
-                ep_return += reward
-                if done or truncated:
+        # Handle trivial cases
+        if n <= 1:
+            self.optimal_cost = 0
+            self.optimal_tours = [[0, 0]] if n == 1 else []
+            return self.optimal_cost, self.optimal_tours
+        if n == 2:
+            cost = dist[0][1] + dist[1][0]
+            self.optimal_cost = cost
+            self.optimal_tours = [[0, 1, 0]]
+            return self.optimal_cost, self.optimal_tours
+
+        n_subset_count = 2**n
+        dp = [[INF] * n for _ in range(n_subset_count)]
+
+        # Base cases: singleton subsets (Ref: slide 16)
+        for l in range(1, n):
+            dp[2**l][l] = dist[0][l]
+
+        # Fill DP table for subsets of increasing size (Ref: slide 17 example)
+        for size in range(2, n):
+            for S in subsets_of_size(n, size):
+                for l in range(1, n):
+                    if not (S // 2**l) % 2:
+                        continue
+                    S_no_l = S - 2**l
+                    best = INF
+                    for m in range(1, n):
+                        if not (S_no_l // 2**m) % 2:
+                            continue
+                        val = dp[S_no_l][m] + dist[m][l]
+                        if val < best:
+                            best = val
+                    dp[S][l] = best
+
+        # Close the tour by returning to city 0 (Ref: slide 16 final step)
+        full = 2**n - 2  # cities 1..n-1 all included
+        best_cost = INF
+        for l in range(1, n):
+            val = dp[full][l] + dist[l][0]
+            if val < best_cost:
+                best_cost = val
+
+        self.optimal_cost = best_cost
+
+        # Find all last cities that achieve the optimum
+        last_cities = [
+            l for l in range(1, n)
+            if abs(dp[full][l] + dist[l][0] - best_cost) < _EPS
+        ]
+
+        # Reconstruct all optimal tours via backtracking
+        self.optimal_tours = []
+        for last in last_cities:
+            for path in self._backtrack_bu(dp, full, last, max_tours - len(self.optimal_tours)):
+                self.optimal_tours.append([0] + path + [0])
+                if len(self.optimal_tours) >= max_tours:
                     break
-            total_returns.append(ep_return)
-        return np.mean(total_returns)
+            if len(self.optimal_tours) >= max_tours:
+                break
 
-# End Class BaseAgent ##########################################################################
+        return self.optimal_cost, self.optimal_tours
+
+    def _backtrack_bu(self, dp, S, l, remaining):
+        """Backtrack through the bottom-up DP table to recover optimal paths."""
+        if remaining <= 0:
+            return []
+        if S == 2**l:
+            return [[l]]
+
+        S_no_l = S - 2**l
+        target = dp[S][l]
+        paths = []
+        for m in range(1, self.n):
+            if not (S_no_l // 2**m) % 2:
+                continue
+            if abs(dp[S_no_l][m] + self.duration_matrix[m][l] - target) < _EPS:
+                for sub in self._backtrack_bu(dp, S_no_l, m, remaining - len(paths)):
+                    paths.append(sub + [l])
+                    if len(paths) >= remaining:
+                        return paths
+        return paths
+
+    # ------------------------------------------------------------------
+    # Top-down DP  (Section 5.4, Ref: slides 19-21)
+    # ------------------------------------------------------------------
+
+    def _solve_top_down(self, max_tours=1000):
+        """
+        Top-down (recursive + memoization) Held-Karp algorithm.
+
+        Reference: Section 5.4, slides 19-21.
+
+        State  : (i, S)  where i = current city,
+                 S ⊆ {1,…,n-1}\\{i} = cities still to visit
+        Meaning: minimum cost to start from city i, visit all cities in S,
+                 then return to city 0.
+
+        Base case   : C(i, ∅) = dist[i][0]
+        Recurrence  : C(i, S)  = min_{j ∈ S} { dist[i][j] + C(j, S\\{j}) }
+        Final answer: C(0, {1,…,n-1})
+        """
+        n = self.n
+        dist = self.duration_matrix
+
+        if n <= 1:
+            self.optimal_cost = 0
+            self.optimal_tours = [[0, 0]] if n == 1 else []
+            return self.optimal_cost, self.optimal_tours
+        if n == 2:
+            cost = dist[0][1] + dist[1][0]
+            self.optimal_cost = cost
+            self.optimal_tours = [[0, 1, 0]]
+            return self.optimal_cost, self.optimal_tours
+
+        memo = {}
+        choices = {}  # (i, S) -> list of optimal next cities
+
+        def dp(i, S):
+            if S == 0:
+                return dist[i][0]
+            key = (i, S)
+            if key in memo:
+                return memo[key]
+
+            best = float("inf")
+            best_js = []
+            for j in range(1, n):
+                if not (S // 2**j) % 2:
+                    continue
+                val = dist[i][j] + dp(j, S - 2**j)
+                if val < best - _EPS:
+                    best = val
+                    best_js = [j]
+                elif abs(val - best) < _EPS:
+                    best_js.append(j)
+
+            memo[key] = best
+            choices[key] = best_js
+            return best
+
+        full = 2**n - 2
+        self.optimal_cost = dp(0, full)
+
+        # Reconstruct all optimal tours (same recurrence structure as slides 20-21)
+        self.optimal_tours = []
+        self._backtrack_td(choices, 0, full, [0], max_tours)
+
+        return self.optimal_cost, self.optimal_tours
+
+    def _backtrack_td(self, choices, i, S, path, max_tours):
+        """Backtrack through the top-down choices to recover optimal tours."""
+        if len(self.optimal_tours) >= max_tours:
+            return
+        if S == 0:
+            self.optimal_tours.append(path + [0])
+            return
+        for j in choices.get((i, S), []):
+            self._backtrack_td(choices, j, S - 2**j, path + [j], max_tours)
+
+    # ------------------------------------------------------------------
+    # Reporting
+    # ------------------------------------------------------------------
+
+    def get_results_summary(self, max_display=20):
+        """Return a formatted summary of results."""
+        if self.optimal_cost is None:
+            return "No solution computed yet."
+        lines = [
+            f"Optimal cost: {self.optimal_cost}",
+            f"Number of optimal tours found: {len(self.optimal_tours)}",
+            "Optimal tour(s):"
+        ]
+        display = min(len(self.optimal_tours), max_display)
+        for i in range(display):
+            lines.append(f"  {format_tour(self.optimal_tours[i])}")
+        if len(self.optimal_tours) > max_display:
+            lines.append(f"  ... and {len(self.optimal_tours) - max_display} more")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Memory estimation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def dp_memory_estimation(n, method="bottom_up"):
+        """Estimate the RAM needed for the Held-Karp DP tables.
+
+        Parameters
+        ----------
+        n : int
+            Number of cities.
+        method : str
+            ``"bottom_up"`` or ``"top_down"``.
+
+        Returns
+        -------
+        dict
+            ``{"bytes": int, "MB": float, "GB": float}``
+        """
+        if n <= 2:
+            total = 0
+        elif method == "bottom_up":
+            n_subset_count = 2**n
+            # Outer list: 56-byte header + 8 bytes per pointer
+            outer_list = 56 + n_subset_count * 8
+            # Each inner list: 56-byte header + n * 8-byte pointers
+            inner_lists = n_subset_count * (56 + n * 8)
+            # Unique float objects stored in valid (S, l) cells:
+            #   sum_{k=1}^{n-1} k * C(n-1, k) = (n-1) * 2^{n-2}
+            num_floats = (n - 1) * 2**(n - 2)
+            float_objects = num_floats * 28  # CPython float is 28 bytes
+            total = outer_list + inner_lists + float_objects
+        elif method == "top_down":
+            # Number of DP states:
+            #   i=0: 2^{n-1} subsets; i=j (j>=1): 2^{n-2} subsets each
+            #   total = 2^{n-1} + (n-1)*2^{n-2} = (n+1)*2^{n-2}
+            num_states = (n + 1) * 2**(n - 2)
+            # memo dict – key: (int,int) tuple ~72 B, value: float 28 B,
+            #              dict-entry overhead ~52 B
+            memo_per = 72 + 28 + 52
+            # choices dict – key: same tuple, value: small list ~64 B,
+            #                dict-entry overhead ~52 B
+            choices_per = 72 + 64 + 52
+            total = num_states * (memo_per + choices_per)
+        else:
+            raise ValueError(f"Unknown method: {method}")
+
+        return {
+            "bytes": total,
+            "MB": round(total / (1024**2), 2),
+            "GB": round(total / (1024**3), 4),
+        }
 
 
-def trained_nn_policy(model, obs):
-    """Use a trained Policy_NN to select an action (for visualization)."""
-    with torch.no_grad():
-        state = torch.as_tensor(obs, dtype=torch.float32)
-        logit = model(state)
-        prob = torch.sigmoid(logit).item()
-    return int(prob >= 0.5)
-
-
-
-
-
-
-
-
-
-
+if __name__ == "__main__":
+    print("This module defines the TSPAgentDP class for solving TSP using DP.")
+    print("Run Experiment.py to execute scaling experiments and see results.")
