@@ -45,13 +45,14 @@ class LearningCurvePlot:
     def add_curve(self, x, y, label=None, ls="solid", color=None):
         ''' y: vector of average reward results
         label: string to appear as label in plot legend '''
-        plot_kwargs = {"ls": ls}
-        if color is not None:
-            plot_kwargs["color"] = color
-        if label is not None:
-            self.ax.plot(x, y, label=label, **plot_kwargs)
+        if label is not None and color is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls, color=color)
+        elif label is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls)
+        elif color is not None:
+            self.ax.plot(x, y, linestyle=ls, color=color)
         else:
-            self.ax.plot(x, y, **plot_kwargs)
+            self.ax.plot(x, y, linestyle=ls)
 
     def add_shaded_ci(self, x, y_mean, y_std, n, alpha=0.2, fill_opacity=0.15, y_lower_cap=None, y_upper_cap=None, color=None):
         '''Add a shaded confidence band around the mean curve.
@@ -72,7 +73,7 @@ class LearningCurvePlot:
                              alpha=fill_opacity, color=color)
     
     def set_ylim(self,lower,upper):
-        self.ax.set_ylim([lower,upper])
+        self.ax.set_ylim(lower, upper)
 
     def add_hline(self,height,label):
         self.ax.axhline(height,ls='--',c='k',label=label)
@@ -157,7 +158,7 @@ def linear_anneal(t,T,start,final,percentage):
         return final + (start - final) * (final_from_T - t)/final_from_T
 
 ################[ Policy_NN Class              ]################
-def softmax(x, temp):   # aka Boltzmann policy (Mentioned in Assignment 1 as Boltzmann in the assignment)
+def boltzmann_action(x, temp):   # aka Boltzmann policy (Mentioned in Assignment 1 as Boltzmann in the assignment)
     ''' Computes the softmax of vector x with temperature parameter 'temp' '''
     x = x / temp # scale by temperature
     z = x - max(x) # substract max to prevent overflow of softmax
@@ -169,15 +170,10 @@ def softmax(x, temp):   # aka Boltzmann policy (Mentioned in Assignment 1 as Bol
 
 
 if __name__ == '__main__':
-    # Test Learning curve plot
-    # x = np.arange(100)
-    # y = 0.01*x + np.random.rand(100) - 0.4 # generate some learning curve y
-    # LCTest = LearningCurvePlot(title="Test Learning Curve")
-    # LCTest.add_curve(x,y,label='method 1')
-    # LCTest.add_curve(x,smooth(y,window=35),label='method 1 smoothed')
-    # LCTest.save(name='learning_curve_test.png')
-    import Environment
-    env = Environment.TSPEnvironment(max_episode_length=500, render_mode="rgb_array")
-    TSP_plot = TSPAgentPlot(env, title="Test TSP Agent Plot", plot=False)
-    anim = TSP_plot.test_episode(env, policy="test_policy")
+    x = np.arange(100)
+    y = 0.01 * x + np.random.rand(100) - 0.4
+    plot = LearningCurvePlot(title="Test Learning Curve")
+    plot.add_curve(x, y, label="method 1")
+    plot.add_curve(x, smooth(y, window=35), label="method 1 smoothed")
+    plot.save(name="learning_curve_test.png")
     visplt.show()
