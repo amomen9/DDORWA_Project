@@ -1,5 +1,5 @@
 """
-Q1_Group10_mylibrary.py - Utility functions for TSP Dynamic Programming solver.
+mylibrary.py - Utility functions for TSP Dynamic Programming solver.
 """
 
 import random

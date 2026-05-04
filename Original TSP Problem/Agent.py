@@ -1,12 +1,12 @@
 """
-Q1_Group10_Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
+Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
 
 Implements both bottom-up (Section 5.3, Ref: slides 16-17) and
 top-down (Section 5.4, Ref: slides 19-21) approaches.
 Finds ALL optimal tours (up to a configurable limit).
 """
 
-from Q1_Group10_mylibrary import subsets_of_size, format_tour
+from mylibrary import subsets_of_size, format_tour
 
 _EPS = 1e-9  # tolerance for floating-point cost comparison
 
@@ -301,4 +301,4 @@ class TSPAgentDP:
 
 if __name__ == "__main__":
     print("This module defines the TSPAgentDP class for solving TSP using DP.")
-    print("Run Q1_Group10_Experiment.py to execute scaling experiments and see results.")
+    print("Run Experiment.py to execute scaling experiments and see results.")

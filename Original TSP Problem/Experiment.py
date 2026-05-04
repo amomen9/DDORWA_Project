@@ -1,5 +1,5 @@
 """
-Q1_Group10_Experiment.py - Main entry point for TSP Dynamic Programming experiments.
+Experiment.py - Main entry point for TSP Dynamic Programming experiments.
 
 Runs the Held-Karp solver on example instances and random instances of
 increasing size, reporting optimal solutions and computing times.
@@ -10,9 +10,9 @@ and method comparison note on slide 18.
 
 import time
 import tracemalloc
-from Q1_Group10_Environment import TSPEnvironment
-from Q1_Group10_Agent import TSPAgentDP
-from Q1_Group10_mylibrary import format_tour
+from Environment import TSPEnvironment
+from Agent import TSPAgentDP
+from mylibrary import format_tour
 
 
 def run_single_experiment(dist_matrix, label, method="bottom_up", max_tours=100, max_display=10):
@@ -118,7 +118,7 @@ def print_summary_table(results):
 
 def main():
     print("=" * 65)
-    print("  TSP Dynamic Programming Solver — Experiment Runner")
+    print("  TSP Dynamic Programming Solver")
     print("=" * 65)
 
     # ---- 1. Assignment example (4 cities) ----------------------------
