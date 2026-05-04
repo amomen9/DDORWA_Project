@@ -19,7 +19,7 @@ if _reconfigure is not None:
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
-from train_classic_DP import run_DP_experiment
+from TSP_train_classic_DP import run_DP_experiment
 
 
 def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
@@ -113,7 +113,7 @@ def print_uncertainty_comparison(label, result):
     print(f"  Var table shape : {avg['dp_table_var'].shape}")
 
 
-def main():
+def Test_TSP_DP():
 
     unc_mat4 = [
         [0, 9.1, 1.8, 8.0],
@@ -208,6 +208,188 @@ def main():
 
     print("\nAll experiments finished.")
 
+def Test_TSP_Policy_Based():
+    """REINFORCE / AC / A2C training on the 5x5 lecture TSP matrix from
+    ``Test_TSP_DP``. The hyperparameter and global-config dicts mirror
+    ``CartPole_PolicyBased/Experiment.py`` exactly; only the env (a fixed
+    5x5 TSP instance) and ``max_episode_length`` (n+1 for TSP termination
+    once all cities are visited) differ.
+    """
+    from functions import run_selected_experiments
+
+    # ---- 5x5 lecture matrix (same instance as Test_TSP_DP) ------------
+    duration_mat = [
+        [0, 10, 12, 19, 8],
+        [10, 0, 5, 7, 11],
+        [12, 5, 0, 9, 7],
+        [19, 7, 9, 0, 3],
+        [8, 11, 7, 3, 0],
+    ]
+
+    #################[ Global Parameters ]################
+    global_config = {
+        "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
+        "benchmark_name": "Baseline",
+        "n_repetitions": 5,                 # Default: 5
+        # Plotting parameters
+        "plot_smoothing_window": [1, 101, 201, 251, 351],  # Use multiple values to plot multiple curves. Default: [1, 51, 101, 201, 251, 301]. Set to [1] to skip smoothing.
+        "curve_confidence_interval": 0.6,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
+        "curve_shaded_area_opacity": 0.05,  # Opacity of the shaded area for confidence intervals. Default: 0.05 (5% opacity).
+        "use_existing_disk_data": True,     # Whether to use existing data (.xlsx files) from disk if exists.
+        "curve_plot": False,                # Show learning curve plot window at the end.
+        "animation_plot": False,            # Show CartPole animation at the end.
+        # Environment
+        "n_timesteps": 10000,              # Total number of training timesteps. Default: 1000000.
+        "eval_interval": 250,
+        "max_episode_length": len(duration_mat) + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
+        "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
+        # TSP-specific: fixed duration matrix used by every repetition's env
+        "tsp_matrix": duration_mat,
+        "baseline_model": "A2C"          # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.   
+    }
+    ################[ End Global Parameters ]################
+
+
+    ###############[ Training hyperparameters ]##############
+    # ------------- Algorithm Type: REINFORCE hyperparameters (optimal) ----
+    include_REINFORCE_in_training = True
+    reinforce_config = {
+        "gamma": [0.99],                # list of discount factors to sweep
+        "actor_lr": [0.001],            # actor learning rate(s) to sweep
+        "actor_hidden_nn": [[32, 32]],   # list of NN architectures to sweep
+        "legend_parameters": {          # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", True],
+            "actor_lr": [r"Actor $\alpha:$ ", True],
+            "actor_hidden_nn": [r"Actor NN: ", True],
+        },
+    }
+    # ------------- End REINFORCE hyperparameters -----------
+
+    # ------------- Algorithm Type: AC hyperparameters (optimal) ----
+    include_AC_in_training = False
+    ac_config = {
+        "gamma": [0.99],
+        "actor_lr": [0.001],                   # 2D actor learning rate(s) to sweep
+        "actor_hidden_nn": [[64, 64]],         # 2D list of NN architectures to sweep
+        "critic_lr": [0.001],                  # critic learning rate(s) to sweep
+        "critic_hidden_nn": [[128, 128]],      # critic NN architectures to sweep
+        "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
+        "legend_parameters": {                 # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", True],
+            "actor_lr": [r"Actor $\alpha$: ", True],
+            "actor_hidden_nn": [r"Actor NN: ", True],
+            "critic_lr": [r"Critic $\beta$: ", True],
+            "critic_hidden_nn": [r"Critic NN: ", True],
+            "TN_step": [r"TN Step: ", False],
+        },
+    }
+    # ------------- End AC hyperparameters -----------
+
+    # ------------- Algorithm Type: A2C hyperparameters (optimal) ----
+    include_A2C_in_training = False
+    a2c_config = {
+        "gamma": [0.99],                # list of discount factors to sweep
+        "actor_lr": [0.0001],          # policy learning rate(s) to sweep
+        "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
+        "critic_lr": [0.01],        # value function learning rate(s) to sweep
+        "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
+        "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
+        "legend_parameters": {          # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", True],
+            "actor_lr": [r"Actor $\alpha$: ", True],
+            "critic_lr": [r"Critic $\beta$: ", True],
+            "actor_hidden_nn": [r"Actor NN: ", True],
+            "critic_hidden_nn": [r"Critic NN: ", True],
+            "TN_step": [r"TN Step: ", False],
+        },
+    }
+    # ------------- End A2C hyperparameters -----------
+
+    # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
+    # ------------- Algorithm: DQN hyperparameters (optimal) ----
+    include_DQN_in_training = False
+    dqn_config = {
+        "gamma": 0.99,
+        "learning_rate": [0.001],
+        "nn_hidden_layer_widths": [[128, 128]],
+        "exploration_method": "egreedy",
+        "epsilons": [0.05],
+        "epsilon_start": 0.05,
+        "epsilon_end": 0.05,
+        "epsilon_decay": 1,             # 0.9995,
+        "epsilon_decay_interval": 0,    # 0,    # Default: 0, Optimal: 1 - Set to 0 to skip epsilon decay trials.
+        "softmax_temps": [1.0, 0.5, 0.1],
+        "TN_active": [True],
+        "TN_step": [100],
+        "ER_active": [True],
+        "ER_replay_buffer_size": 80000,
+        "ER_batch_size": [64],
+        "ER_min_replay_size": 2000,
+        "ER_sample_train_frequency": [1],
+        "ER_replay_ratio": 1.0,
+        "legend_parameters": {              # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", True],
+            "learning_rate": [r"$\alpha$: ", True],
+            "nn_hidden_layer_widths": [r"NN Widths: ", True],
+            "exploration_method": [r"Exp Method: ", False],
+            "epsilons": [r"$\epsilon$: ", True],
+            "epsilon_start": [r"$\epsilon$ Start: ", False],
+            "epsilon_end": [r"$\epsilon$ End: ", False],
+            "epsilon_decay": [r"$\epsilon$ decay: ", False],
+            "epsilon_decay_interval": [r"$\epsilon$ decay int: ", False],
+            "softmax_temps": [r"softmax $\tau$: ", False],
+            "TN_active": [r"TN: ", True],
+            "TN_step": [r"TN Step: ", False],
+            "ER_active": [r"ER: ", True],
+            "ER_replay_buffer_size": [r"Buff Size: ", False],
+            "ER_batch_size": [r"Batch Size: ", False],
+            "ER_min_replay_size": [r"Min Rep: ", False],
+            "ER_sample_train_frequency": [r"Train Freq: ", False],
+            "ER_replay_ratio": [r"Rep Ratio: ", False],
+        },
+    }
+    # ------------- End DQN hyperparameters -----------
+    ##########################################################
+
+    # If `baseline_model` is set in global_config, the named algorithm is the
+    # source of the benchmark curve and is force-included in training,
+    # overriding whatever value the corresponding include flag was assigned.
+    _baseline_model = global_config.get("baseline_model")
+    if _baseline_model:
+        _baseline_upper = str(_baseline_model).upper()
+        if _baseline_upper == "REINFORCE":
+            include_REINFORCE_in_training = True
+        elif _baseline_upper == "AC":
+            include_AC_in_training = True
+        elif _baseline_upper == "A2C":
+            include_A2C_in_training = True
+        elif _baseline_upper == "DQN":
+            include_DQN_in_training = True
+        elif _baseline_upper != "NONE":
+            raise ValueError(
+                f"Unknown baseline_model '{_baseline_model}'. "
+                "Use one of: REINFORCE, AC, A2C, DQN, NONE (or None)."
+            )
+
+    experiments = []
+    if include_REINFORCE_in_training:
+        experiments.append("REINFORCE")
+    if include_AC_in_training:
+        experiments.append("AC")
+    if include_A2C_in_training:
+        experiments.append("A2C")
+    if include_DQN_in_training:
+        experiments.append("DQN")
+
+    run_selected_experiments(
+        experiments,
+        global_config=global_config,
+        reinforce_config=reinforce_config,
+        ac_config=ac_config,
+        a2c_config=a2c_config,
+        dqn_config=dqn_config,
+    )
 
 if __name__ == "__main__":
-    main()
+    Test_TSP_DP()
+    Test_TSP_Policy_Based()
