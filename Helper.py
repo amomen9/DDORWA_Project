@@ -59,17 +59,20 @@ class LearningCurvePlot:
         alpha controls CI significance (e.g., 0.05 for 95% CI),
         fill_opacity controls the visual transparency of the shaded area.'''
         from scipy.stats import t as t_dist
+        x_arr = np.asarray(x, dtype=np.float32)
+        y_mean_arr = np.asarray(y_mean, dtype=np.float32)
+        y_std_arr = np.asarray(y_std, dtype=np.float32)
         t_crit = t_dist.ppf(1 - alpha / 2, df=max(n - 1, 1))
-        margin = t_crit * y_std / np.sqrt(max(n, 1))
-        y_lower = y_mean - margin
-        y_upper = y_mean + margin
+        margin = t_crit * y_std_arr / np.sqrt(max(n, 1))
+        y_lower = y_mean_arr - margin
+        y_upper = y_mean_arr + margin
         if y_lower_cap is not None:
             y_lower = np.maximum(y_lower, y_lower_cap)
         if y_upper_cap is not None:
             y_upper = np.minimum(y_upper, y_upper_cap)
         if color is None:
             color = self.ax.get_lines()[-1].get_color()  # match the last plotted line
-        self.ax.fill_between(x, y_lower, y_upper,
+        self.ax.fill_between(x_arr, y_lower, y_upper,
                              alpha=fill_opacity, color=color)
     
     def set_ylim(self,lower,upper):

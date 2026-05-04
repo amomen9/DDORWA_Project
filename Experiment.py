@@ -239,7 +239,7 @@ def Test_TSP_Policy_Based():
         "curve_plot": False,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         # Environment
-        "n_timesteps": 10000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": len(duration_mat) + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
