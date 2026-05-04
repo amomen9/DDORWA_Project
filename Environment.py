@@ -44,7 +44,7 @@ class StochasticTSPEnvironment:
 
         self.uncertainty_inclusion_matrix: np.ndarray | None = None
         self.stochastic_duration_matrix: np.ndarray | None = None
-        self.q_table: np.ndarray | None = None
+        self.DP_Table: np.ndarray | None = None
         self.subset_row_by_city: dict[int, dict[tuple[int, ...], int]] | None = None
         self.p_sas: np.ndarray | None = None
         self.r_sas: np.ndarray | None = None
@@ -77,18 +77,18 @@ class StochasticTSPEnvironment:
         return cls(duration_matrix, potential_uncertainty_matrix=potential_uncertainty_matrix)
 
     def _state_to_location(self, state):
-        """Bring a scalar state index to an (row, column) location in q_table."""
-        q_table = self.q_table
-        if q_table is None:
+        """Bring a scalar state index to an (row, column) location in DP_Table."""
+        DP_Table = self.DP_Table
+        if DP_Table is None:
             raise ValueError("State table has not been initialized.")
-        return np.array(np.unravel_index(state, q_table.shape))
+        return np.array(np.unravel_index(state, DP_Table.shape))
 
     def _location_to_state(self, location):
-        """Bring an (row, column) location in q_table to a scalar state index."""
-        q_table = self.q_table
-        if q_table is None:
+        """Bring an (row, column) location in DP_Table to a scalar state index."""
+        DP_Table = self.DP_Table
+        if DP_Table is None:
             raise ValueError("State table has not been initialized.")
-        return int(np.ravel_multi_index(location, q_table.shape))
+        return int(np.ravel_multi_index(location, DP_Table.shape))
 
     def _subset_list_for_city(self, current_city):
         """Return all subset tuples that exclude the current city."""
@@ -99,8 +99,8 @@ class StochasticTSPEnvironment:
         return subsets
 
     def _construct_state_table(self):
-        """Build a q_table of states as (visited_cities_before_current_city, current_city)."""
-        self.q_table = np.empty((2 ** (self.n - 2), self.n - 1), dtype=object)
+        """Build a DP_Table of states as (visited_cities_before_current_city, current_city)."""
+        self.DP_Table = np.empty((2 ** (self.n - 2), self.n - 1), dtype=object)
         self.subset_row_by_city = {}
 
         for current_city in range(1, self.n):
@@ -108,7 +108,7 @@ class StochasticTSPEnvironment:
             self.subset_row_by_city[current_city] = {subset: row for row, subset in enumerate(subsets)}
 
             for row, subset in enumerate(subsets):
-                self.q_table[row, current_city - 1] = (subset, current_city)
+                self.DP_Table[row, current_city - 1] = (subset, current_city)
 
     def _construct_model(self):
         """Construct the TSP MDP state model and deterministic state-action-state transitions."""
@@ -157,7 +157,7 @@ class StochasticTSPEnvironment:
 
         self._construct_state_table()
 
-        assert self.q_table is not None
+        assert self.DP_Table is not None
         assert self.subset_row_by_city is not None
         assert self.stochastic_duration_matrix is not None
 
@@ -167,12 +167,12 @@ class StochasticTSPEnvironment:
         p_sas = self.p_sas
         r_sas = self.r_sas
         stochastic_duration_matrix = self.stochastic_duration_matrix
-        q_table = self.q_table
+        DP_Table = self.DP_Table
         subset_row_by_city = self.subset_row_by_city
 
         for state in range(self.n_states):
             row, col = self._state_to_location(state)
-            visited_before_current, current_city = q_table[row, col]
+            visited_before_current, current_city = DP_Table[row, col]
             visited = set(visited_before_current)
             visited.add(current_city)
 
@@ -227,7 +227,7 @@ class StochasticTSPEnvironment:
     def reset(self):
         """Set the agent back to the start city 1 (depot) and return the initial state."""
         self.current_location = 0
-        self.current_state = 0 if self.q_table is None else self._location_to_state((0, 0))
+        self.current_state = 0 if self.DP_Table is None else self._location_to_state((0, 0))
         self.current_visited_cities = {0}
         self.current_cost = 0.0
         self.current_step_count = 0
