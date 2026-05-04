@@ -33,16 +33,12 @@ def tour_cost(dist, tour):
 
 
 def subsets_of_size(n, size):
-    """Generate all bitmasks representing subsets of {1,...,n-1} with given number of elements.
+    """Generate all subsets of {1,...,n-1} with a given number of cities.
 
-    Each bitmask encodes which cities are in the subset, where bit j means city j is present.
+    Each subset is returned as a tuple of city indices in ascending order.
     City 0 is never included (it is the depot).
     """
-    for combo in itertools.combinations(range(1, n), size):
-        mask = 0
-        for c in combo:
-            mask |= (1 << c)
-        yield mask
+    yield from itertools.combinations(range(1, n), size)
 
 
 def print_distance_matrix(dist):

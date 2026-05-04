@@ -1,9 +1,9 @@
 """
 Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
 
-Implements both bottom-up (Section 5.3, Ref: slides 16-17) and
-top-down (Section 5.4, Ref: slides 19-21) approaches.
-Finds ALL optimal tours (up to a configurable limit).
+Implements both bottom-up and top-down approaches using human-readable
+subset tuples instead of bitmask integers. Finds ALL optimal tours
+(up to a configurable limit).
 """
 
 from mylibrary import subsets_of_size, format_tour
@@ -27,8 +27,7 @@ class TSPAgentDP:
         Parameters
         ----------
         method : str
-            "bottom_up" (Section 5.3, Ref: slides 16-17) or
-            "top_down" (Section 5.4, Ref: slides 19-21).
+            "bottom_up" or "top_down".
         max_tours : int
             Maximum number of optimal tours to enumerate.
 
@@ -38,87 +37,72 @@ class TSPAgentDP:
         """
         if method == "bottom_up":
             return self._solve_bottom_up(max_tours)
-        elif method == "top_down":
+        if method == "top_down":
             return self._solve_top_down(max_tours)
-        else:
-            raise ValueError(f"Unknown method: {method}")
+        raise ValueError(f"Unknown method: {method}")
+
+    @staticmethod
+    def _remove_city(cities: tuple[int, ...], city: int) -> tuple[int, ...]:
+        """Return a tuple with one city removed."""
+        return tuple(c for c in cities if c != city)
 
     # ------------------------------------------------------------------
-    # Bottom-up DP  (Section 5.3, Ref: slides 16-17)
+    # Bottom-up DP
     # ------------------------------------------------------------------
 
     def _solve_bottom_up(self, max_tours=1000):
-        """
-        Bottom-up (iterative) Held-Karp algorithm.
-
-        Reference: Section 5.3, slides 16-17.
-
-        State  : (S, l)  where  S ⊆ {1,…,n-1},  l ∈ S
-        Meaning: minimum-cost path from city 0 visiting every city in S,
-                 ending at city l.
-
-        Base case   : C({l}, l) = dist[0][l]
-        Recurrence  : C(S, l)  = min_{m ∈ S\\{l}} { C(S\\{l}, m) + dist[m][l] }
-        Final answer: min_{l}  { C({1,…,n-1}, l) + dist[l][0] }
-        """
+        """Bottom-up (iterative) Held-Karp algorithm with tuple subsets."""
         n = self.n
         dist = self.dist
-        INF = float('inf')
-        
-        # Handle trivial cases
+
         if n <= 1:
             self.optimal_cost = 0
             self.optimal_tours = [[0, 0]] if n == 1 else []
             return self.optimal_cost, self.optimal_tours
+
         if n == 2:
             cost = dist[0][1] + dist[1][0]
             self.optimal_cost = cost
             self.optimal_tours = [[0, 1, 0]]
             return self.optimal_cost, self.optimal_tours
 
-        num_masks = 1 << n
-        dp = [[INF] * n for _ in range(num_masks)]
+        dp = {}
 
-        # Base cases: singleton subsets (Ref: slide 16)
-        for l in range(1, n):
-            dp[1 << l][l] = dist[0][l]
+        for city in range(1, n):
+            subset = (city,)
+            dp[(subset, city)] = dist[0][city]
 
-        # Fill DP table for subsets of increasing size (Ref: slide 17 example)
         for size in range(2, n):
-            for S in subsets_of_size(n, size):
-                for l in range(1, n):
-                    if not (S >> l) & 1:
-                        continue
-                    S_no_l = S ^ (1 << l)
-                    best = INF
-                    for m in range(1, n):
-                        if not (S_no_l >> m) & 1:
-                            continue
-                        val = dp[S_no_l][m] + dist[m][l]
-                        if val < best:
-                            best = val
-                    dp[S][l] = best
+            for subset in subsets_of_size(n, size):
+                subset = tuple(sorted(subset))
+                for last in subset:
+                    prev_subset = self._remove_city(subset, last)
+                    best = float("inf")
+                    for prev in prev_subset:
+                        candidate = dp[(prev_subset, prev)] + dist[prev][last]
+                        if candidate < best:
+                            best = candidate
+                    dp[(subset, last)] = best
 
-        # Close the tour by returning to city 0 (Ref: slide 16 final step)
-        full = ((1 << n) - 1) & ~1  # bits 1..n-1 set
-        best_cost = INF
-        for l in range(1, n):
-            val = dp[full][l] + dist[l][0]
-            if val < best_cost:
-                best_cost = val
+        full_subset = tuple(range(1, n))
+        best_cost = float("inf")
+        for last in full_subset:
+            candidate = dp[(full_subset, last)] + dist[last][0]
+            if candidate < best_cost:
+                best_cost = candidate
 
         self.optimal_cost = best_cost
 
-        # Find all last cities that achieve the optimum
         last_cities = [
-            l for l in range(1, n)
-            if abs(dp[full][l] + dist[l][0] - best_cost) < _EPS
+            last
+            for last in full_subset
+            if abs(dp[(full_subset, last)] + dist[last][0] - best_cost) < _EPS
         ]
 
-        # Reconstruct all optimal tours via backtracking
         self.optimal_tours = []
         for last in last_cities:
-            for path in self._backtrack_bu(dp, full, last, max_tours - len(self.optimal_tours)):
+            remaining = max_tours - len(self.optimal_tours)
+            for path in self._backtrack_bu(dp, full_subset, last, remaining):
                 self.optimal_tours.append([0] + path + [0])
                 if len(self.optimal_tours) >= max_tours:
                     break
@@ -127,45 +111,33 @@ class TSPAgentDP:
 
         return self.optimal_cost, self.optimal_tours
 
-    def _backtrack_bu(self, dp, S, l, remaining):
-        """Backtrack through the bottom-up DP table to recover optimal paths."""
+    def _backtrack_bu(self, dp, subset, last, remaining):
+        """Recover all optimal paths from the bottom-up DP table."""
         if remaining <= 0:
             return []
-        if S == (1 << l):
-            return [[l]]
+        if len(subset) == 1:
+            return [[last]]
 
-        S_no_l = S ^ (1 << l)
-        target = dp[S][l]
+        prev_subset = self._remove_city(subset, last)
+        target = dp[(subset, last)]
         paths = []
-        for m in range(1, self.n):
-            if not (S_no_l >> m) & 1:
-                continue
-            if abs(dp[S_no_l][m] + self.dist[m][l] - target) < _EPS:
-                for sub in self._backtrack_bu(dp, S_no_l, m, remaining - len(paths)):
-                    paths.append(sub + [l])
+
+        for prev in prev_subset:
+            if abs(dp[(prev_subset, prev)] + self.dist[prev][last] - target) < _EPS:
+                subpaths = self._backtrack_bu(dp, prev_subset, prev, remaining - len(paths))
+                for subpath in subpaths:
+                    paths.append(subpath + [last])
                     if len(paths) >= remaining:
                         return paths
+
         return paths
 
     # ------------------------------------------------------------------
-    # Top-down DP  (Section 5.4, Ref: slides 19-21)
+    # Top-down DP
     # ------------------------------------------------------------------
 
     def _solve_top_down(self, max_tours=1000):
-        """
-        Top-down (recursive + memoization) Held-Karp algorithm.
-
-        Reference: Section 5.4, slides 19-21.
-
-        State  : (i, S)  where i = current city,
-                 S ⊆ {1,…,n-1}\\{i} = cities still to visit
-        Meaning: minimum cost to start from city i, visit all cities in S,
-                 then return to city 0.
-
-        Base case   : C(i, ∅) = dist[i][0]
-        Recurrence  : C(i, S)  = min_{j ∈ S} { dist[i][j] + C(j, S\\{j}) }
-        Final answer: C(0, {1,…,n-1})
-        """
+        """Top-down (recursive + memoization) Held-Karp algorithm with tuple subsets."""
         n = self.n
         dist = self.dist
 
@@ -173,6 +145,7 @@ class TSPAgentDP:
             self.optimal_cost = 0
             self.optimal_tours = [[0, 0]] if n == 1 else []
             return self.optimal_cost, self.optimal_tours
+
         if n == 2:
             cost = dist[0][1] + dist[1][0]
             self.optimal_cost = cost
@@ -180,49 +153,54 @@ class TSPAgentDP:
             return self.optimal_cost, self.optimal_tours
 
         memo = {}
-        choices = {}  # (i, S) -> list of optimal next cities
+        choices = {}  # (current_city, remaining_subset) -> list of optimal next cities
 
-        def dp(i, S):
-            if S == 0:
-                return dist[i][0]
-            key = (i, S)
+        def dp(current_city: int, remaining: tuple[int, ...]):
+            remaining = tuple(remaining)
+            if not remaining:
+                return dist[current_city][0]
+
+            key = (current_city, remaining)
             if key in memo:
                 return memo[key]
 
-            best = float('inf')
-            best_js = []
-            for j in range(1, n):
-                if not (S >> j) & 1:
-                    continue
-                val = dist[i][j] + dp(j, S ^ (1 << j))
-                if val < best - _EPS:
-                    best = val
-                    best_js = [j]
-                elif abs(val - best) < _EPS:
-                    best_js.append(j)
+            best = float("inf")
+            best_next_cities = []
+
+            for next_city in remaining:
+                next_remaining = self._remove_city(remaining, next_city)
+                candidate = dist[current_city][next_city] + dp(next_city, next_remaining)
+                if candidate < best - _EPS:
+                    best = candidate
+                    best_next_cities = [next_city]
+                elif abs(candidate - best) < _EPS:
+                    best_next_cities.append(next_city)
 
             memo[key] = best
-            choices[key] = best_js
+            choices[key] = best_next_cities
             return best
 
-        full = ((1 << n) - 1) & ~1
-        self.optimal_cost = dp(0, full)
+        full_remaining = tuple(range(1, n))
+        self.optimal_cost = dp(0, full_remaining)
 
-        # Reconstruct all optimal tours (same recurrence structure as slides 20-21)
         self.optimal_tours = []
-        self._backtrack_td(choices, 0, full, [0], max_tours)
+        self._backtrack_td(choices, 0, full_remaining, [0], max_tours)
 
         return self.optimal_cost, self.optimal_tours
 
-    def _backtrack_td(self, choices, i, S, path, max_tours):
-        """Backtrack through the top-down choices to recover optimal tours."""
+    def _backtrack_td(self, choices, current_city: int, remaining: tuple[int, ...], path, max_tours):
+        """Recover all optimal tours from the top-down choices map."""
         if len(self.optimal_tours) >= max_tours:
             return
-        if S == 0:
+
+        remaining = tuple(sorted(remaining))
+        if not remaining:
             self.optimal_tours.append(path + [0])
             return
-        for j in choices.get((i, S), []):
-            self._backtrack_td(choices, j, S ^ (1 << j), path + [j], max_tours)
+
+        for next_city in choices.get((current_city, remaining), []):
+            next_remaining = self._remove_city(remaining, next_city)
+            self._backtrack_td(choices, next_city, next_remaining, path + [next_city], max_tours)
 
     # ------------------------------------------------------------------
     # Reporting
@@ -232,10 +210,11 @@ class TSPAgentDP:
         """Return a formatted summary of results."""
         if self.optimal_cost is None:
             return "No solution computed yet."
+
         lines = [
             f"Optimal cost: {self.optimal_cost}",
             f"Number of optimal tours found: {len(self.optimal_tours)}",
-            "Optimal tour(s):"
+            "Optimal tour(s):",
         ]
         display = min(len(self.optimal_tours), max_display)
         for i in range(display):
@@ -250,43 +229,21 @@ class TSPAgentDP:
 
     @staticmethod
     def dp_memory_estimation(n, method="bottom_up"):
-        """Estimate the RAM needed for the Held-Karp DP tables.
-
-        Parameters
-        ----------
-        n : int
-            Number of cities.
-        method : str
-            ``"bottom_up"`` or ``"top_down"``.
-
-        Returns
-        -------
-        dict
-            ``{'bytes': int, 'MB': float, 'GB': float}``
-        """
+        """Estimate the RAM needed for the Held-Karp DP tables."""
         if n <= 2:
             total = 0
         elif method == "bottom_up":
-            num_masks = 1 << n
-            # Outer list: 56-byte header + 8 bytes per pointer
-            outer_list = 56 + num_masks * 8
-            # Each inner list: 56-byte header + n * 8-byte pointers
-            inner_lists = num_masks * (56 + n * 8)
-            # Unique float objects stored in valid (S, l) cells:
-            #   sum_{k=1}^{n-1} k * C(n-1, k) = (n-1) * 2^{n-2}
-            num_floats = (n - 1) * (1 << (n - 2))
-            float_objects = num_floats * 28  # CPython float is 28 bytes
-            total = outer_list + inner_lists + float_objects
+            # Number of valid DP states: (n-1) * 2^(n-2)
+            num_states = (n - 1) * (2 ** (n - 2))
+            # Rough estimate for dict-based DP entries
+            per_state = 72 + 28 + 52
+            total = num_states * per_state
         elif method == "top_down":
             # Number of DP states:
-            #   i=0: 2^{n-1} subsets; i=j (j>=1): 2^{n-2} subsets each
-            #   total = 2^{n-1} + (n-1)*2^{n-2} = (n+1)*2^{n-2}
-            num_states = (n + 1) * (1 << (n - 2))
-            # memo dict – key: (int,int) tuple ~72 B, value: float 28 B,
-            #              dict-entry overhead ~52 B
+            #   current_city=0: 2^(n-1) subsets
+            #   current_city=j (j>=1): 2^(n-2) subsets each
+            num_states = (2 ** (n - 1)) + (n - 1) * (2 ** (n - 2))
             memo_per = 72 + 28 + 52
-            # choices dict – key: same tuple, value: small list ~64 B,
-            #                dict-entry overhead ~52 B
             choices_per = 72 + 64 + 52
             total = num_states * (memo_per + choices_per)
         else:
@@ -297,6 +254,7 @@ class TSPAgentDP:
             "MB": round(total / (1024 ** 2), 2),
             "GB": round(total / (1024 ** 3), 4),
         }
+
 
 if __name__ == "__main__":
     print("This module defines the TSPAgentDP class for solving TSP using DP.")
