@@ -836,7 +836,8 @@ def _run_dqn_one_rep(trial_common: dict[str, Any], run_seed: int, rep_index: int
 
 def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_interval,
                           max_episode_length, base_seed,
-                          setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None]):
+                          setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None],
+                          tsp_matrix=None):
     """Run all pending (setting × rep) tasks in a single flat ProcessPoolExecutor.
 
     pending_settings: list of (global_idx, job)
@@ -894,6 +895,8 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                             n_repetitions=n_repetitions,
                             enable_progress_bar=False,
                             shared_step_counter=step_counters[(sp, r)],
+                            tsp_matrix=tsp_matrix,
+                            TN_step=int(kw.get("TN_step", 10)),
                         )
                     futures[future] = (sp, r)
 
