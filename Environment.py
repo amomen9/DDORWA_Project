@@ -2,33 +2,55 @@
 Environment.py - TSP problem instance (duration matrix, uncertainty matrix, and validation).
 """
 
-from mylibrary import generate_random_duration_matrix, generate_random_uncertainty_matrix, tour_cost
+import itertools
+
 import numpy as np
+
+from mylibrary import generate_random_duration_matrix, generate_random_potential_uncertainty_matrix, tour_cost
+
 
 class StochasticTSPEnvironment:
     """Represents a TSP problem instance defined by a duration matrix."""
 
-    def __init__(self, duration_matrix, uncertainty_matrix=None, initialize_model=True):
-        self.durn           = [row[:] for row in duration_matrix]  # deep copy
-        self.unc            = [row[:] for row in uncertainty_matrix] if uncertainty_matrix is not None else None
-        
-        if uncertainty_matrix is not None and len(duration_matrix) != len(uncertainty_matrix):
-            raise ValueError("Duration and uncertainty matrices must have the same dimensions.")
-        
-        self.set_size       = 0
-        self.n              = len(duration_matrix)
-        self.n_states       = (self.n-1) * (2 ** (self.n-2))  # Number of states in the TSP MDP (Ref: slide 15 TSP constraints intuition)
-        self.dp_table_shape = (self.n-1, 2 ** (self.n-2))  # Shape of DP table for TSP solver (Ref: slide 15 TSP constraints intuition)
-        self.n_actions      = self.n - 1                      # Number of actions (choosing next city to visit)
-        self.start_location = 1    # Starting city (depot) is always city 1 (index 0 in 0-indexed Python)
-        self.goal_location  = 1    # Goal is to return to the starting city after visiting all others (index 0 in 0-indexed Python)
+    def __init__(
+        self,
+        duration_matrix,
+        potential_uncertainty_matrix=None,
+        uncertain_routes=None,
+        uncertainty_scale=0.2,
+        uncertainty_symmetric=False,
+        initialize_model=True,
+        seed=None,
+    ):
+        if uncertain_routes is not None:
+            if not isinstance(uncertain_routes, list):
+                raise TypeError("uncertain_routes must be a list of (city1, city2) tuples.")
+            for route in uncertain_routes:
+                if not isinstance(route, tuple) or len(route) != 2:
+                    raise TypeError("Each uncertain route must be a tuple of two integers.")
+                city1, city2 = route
+                if not isinstance(city1, int) or not isinstance(city2, int):
+                    raise TypeError("Each uncertain route must contain integer city indices.")
+            self.uncertain_routes = uncertain_routes
+        else:
+            self.uncertain_routes = None
 
-        # Initialize model
+        self.duration_matrix = duration_matrix
+        self.potential_uncertainty_matrix = potential_uncertainty_matrix
+        self.uncertainty_scale = uncertainty_scale
+        self.uncertainty_symmetric = uncertainty_symmetric
         self.initialize_model = initialize_model
+        self.seed = seed
+
+        self.uncertainty_inclusion_matrix: np.ndarray | None = None
+        self.stochastic_duration_matrix: np.ndarray | None = None
+        self.q_table: np.ndarray | None = None
+        self.subset_row_by_city: dict[int, dict[tuple[int, ...], int]] | None = None
+        self.p_sas: np.ndarray | None = None
+        self.r_sas: np.ndarray | None = None
+
         if self.initialize_model:
             self._construct_model()
- 
-
 
     @classmethod
     def from_matrix(cls, matrix):
@@ -40,83 +62,260 @@ class StochasticTSPEnvironment:
         """Create a random TSP instance."""
         matrix = generate_random_duration_matrix(n, min_durn, max_durn, symmetric, seed)
         return cls(matrix)
-    
+
     @classmethod
     def random_uncertainty_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
-        """Create a random TSP uncertainty instance."""
-        matrix = generate_random_uncertainty_matrix(n, min_durn, max_durn, symmetric, seed)
-        return cls(matrix)
+        """Create a random TSP instance with a random potential uncertainty matrix."""
+        duration_matrix = generate_random_duration_matrix(n, min_durn, max_durn, symmetric, seed)
+        potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
+            duration_matrix,
+            0,
+            10,
+            symmetric,
+            seed,
+        )
+        return cls(duration_matrix, potential_uncertainty_matrix=potential_uncertainty_matrix)
 
-    @classmethod
-    def dp_table(cls, durn, unc=None):
-        """Create a TSP environment from a duration matrix, and optionally an uncertainty matrix, for DP table solver."""
-        return cls(durn, unc)
-    
-    def _state_to_location(self,state):
-        ''' bring a state index to an (x,y) location of the agent '''
-        return np.array(np.unravel_index(state,self.shape))
-    
-    def _location_to_state(self,location):
-        ''' bring an (x,y) location of the agent to a state index '''
-        return np.ravel_multi_index(location,self.shape)
+    def _state_to_location(self, state):
+        """Bring a scalar state index to an (row, column) location in q_table."""
+        q_table = self.q_table
+        if q_table is None:
+            raise ValueError("State table has not been initialized.")
+        return np.array(np.unravel_index(state, q_table.shape))
+
+    def _location_to_state(self, location):
+        """Bring an (row, column) location in q_table to a scalar state index."""
+        q_table = self.q_table
+        if q_table is None:
+            raise ValueError("State table has not been initialized.")
+        return int(np.ravel_multi_index(location, q_table.shape))
+
+    def _subset_list_for_city(self, current_city):
+        """Return all subset tuples that exclude the current city."""
+        other_cities = [city for city in range(1, self.n) if city != current_city]
+        subsets: list[tuple[int, ...]] = [tuple()]
+        for size in range(1, len(other_cities) + 1):
+            subsets.extend([tuple(combo) for combo in itertools.combinations(other_cities, size)])
+        return subsets
+
+    def _construct_state_table(self):
+        """Build a q_table of states as (visited_cities_before_current_city, current_city)."""
+        self.q_table = np.empty((2 ** (self.n - 2), self.n - 1), dtype=object)
+        self.subset_row_by_city = {}
+
+        for current_city in range(1, self.n):
+            subsets = self._subset_list_for_city(current_city)
+            self.subset_row_by_city[current_city] = {subset: row for row, subset in enumerate(subsets)}
+
+            for row, subset in enumerate(subsets):
+                self.q_table[row, current_city - 1] = (subset, current_city)
 
     def _construct_model(self):
-        ''' Constructs full p(s'|s,a) and r(s,a,s') arrays
-            Stores these in self.p_sas and self.r_sas '''
-            
-        # Initialize transition and reward (cost) functions
-        p_sas = np.zeros((self.n_states,self.n_actions,self.n_states))
-        r_sas = np.zeros((self.n_states,self.n_actions,self.n_states)) + self.reward_per_step # set all rewards to the default value
-        
-        for s in range(self.n_states):
-            for a in range(self.n_actions):
-                s_location       = self._state_to_location(s)  
-                    
-                # if s is goal state (terminal) make it a self-loop without rewards
-                state_is_a_goal  = np.any([np.all(goal_location == s_location) for goal_location in self.goal_locations])
-                if state_is_a_goal: 
-                    # Make actions from this state a self-loop with 0 reward.
-                    p_sas[s,a,s] = 1.0 
-                    r_sas[s,a,]  = np.zeros(self.n_states)  
-                else:
-                    # check what happens if the wind blows:
-                    next_location_with_wind     = np.copy(s_location) 
-                    next_location_with_wind    += self.action_effects[a] # effect of action
-                    next_location_with_wind     = np.clip(next_location_with_wind,(0,0),np.array(self.shape)-1) # bound within grid
-                    next_location_with_wind[1] += self.winds[next_location_with_wind[0]] # Apply effect of wind
-                    next_location_with_wind     = np.clip(next_location_with_wind,(0,0),np.array(self.shape)-1) # bound within grid
-                    next_state_with_wind        = self._location_to_state(next_location_with_wind)   
-                    
-                    # Update p_sas and r_sas
-                    p_sas[s,a,next_state_with_wind] += self.wind_blows_proportion
-                    for (i,goal) in enumerate(self.goal_locations):
-                        if np.all(next_location_with_wind == goal): # reached a goal!
-                            r_sas[s,a,next_state_with_wind]  = self.goal_rewards[i]
-                    
-                    # check what happens if the wind does not blow:
-                    next_location_without_wind  = np.copy(s_location)
-                    next_location_without_wind += self.action_effects[a] # effect of action
-                    next_location_without_wind  = np.clip(next_location_without_wind,(0,0),np.array(self.shape)-1) # bound within grid
-                    next_state_without_wind     = self._location_to_state(next_location_without_wind)
-    
-                    # Update p_sas and r_sas
-                    p_sas[s,a,next_state_without_wind] += (1-self.wind_blows_proportion)
-                    for (i,goal) in enumerate(self.goal_locations):
-                        """
-                        This line below used to be
-                        if np.all(next_state_without_wind == goal): # reached a goal!
-                        But this was inconsistent with the similar loop used when wind does blow
-                        """
-                        if np.all(next_location_without_wind == goal): # reached a goal!
-                            r_sas[s,a,next_state_without_wind]  = self.goal_rewards[i] 
+        """Construct the TSP MDP state model and deterministic state-action-state transitions."""
 
-        self.p_sas = p_sas
-        self.r_sas = r_sas
-        return 
+        self.duration_matrix = np.asarray(self.duration_matrix, dtype=float)
 
+        self.n = len(self.duration_matrix)
+        self.set_size = 0
+        self.n_states = (self.n - 1) * (2 ** (self.n - 2))
+        self.n_actions = self.n - 1
+        self.start_location = 0
+        self.goal_location = 0
+        self.reward_per_step = 0.0
+
+        if self.uncertain_routes:
+            self.uncertainty_inclusion_matrix = np.zeros((self.n, self.n), dtype=float)
+            for city1, city2 in self.uncertain_routes:
+                if city1 < 1 or city1 > self.n or city2 < 1 or city2 > self.n:
+                    raise ValueError(
+                        "uncertain_routes entries must use 1-indexed city names within matrix bounds."
+                    )
+                self.uncertainty_inclusion_matrix[city1 - 1, city2 - 1] = 1.0
+        else:
+            self.uncertainty_inclusion_matrix = np.ones((self.n, self.n), dtype=float)
+
+        if self.potential_uncertainty_matrix is None:
+            self.potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
+                self.duration_matrix,
+                0,
+                self.uncertainty_scale,
+                self.uncertainty_symmetric,
+                self.seed,
+            )
+        else:
+            self.potential_uncertainty_matrix = np.asarray(self.potential_uncertainty_matrix, dtype=float)
+
+        if self.uncertainty_inclusion_matrix.shape != self.duration_matrix.shape:
+            raise ValueError("Duration and inclusion matrices must have the same dimensions.")
+
+        if self.potential_uncertainty_matrix.shape != self.duration_matrix.shape:
+            raise ValueError("Duration and potential uncertainty matrices must have the same dimensions.")
+
+        self.stochastic_duration_matrix = (
+            self.duration_matrix + self.uncertainty_inclusion_matrix * self.potential_uncertainty_matrix
+        )
+
+        self._construct_state_table()
+
+        assert self.q_table is not None
+        assert self.subset_row_by_city is not None
+        assert self.stochastic_duration_matrix is not None
+
+        self.p_sas = np.zeros((self.n_states, self.n_actions, self.n_states), dtype=float)
+        self.r_sas = np.full((self.n_states, self.n_actions, self.n_states), -1e9, dtype=float)
+
+        p_sas = self.p_sas
+        r_sas = self.r_sas
+        stochastic_duration_matrix = self.stochastic_duration_matrix
+        q_table = self.q_table
+        subset_row_by_city = self.subset_row_by_city
+
+        for state in range(self.n_states):
+            row, col = self._state_to_location(state)
+            visited_before_current, current_city = q_table[row, col]
+            visited = set(visited_before_current)
+            visited.add(current_city)
+
+            unvisited_cities = [city for city in range(1, self.n) if city not in visited]
+
+            if not unvisited_cities:
+                terminal_reward = -float(stochastic_duration_matrix[current_city, 0])
+                p_sas[state, :, state] = 1.0
+                r_sas[state, :, state] = terminal_reward
+                continue
+
+            for action in range(self.n_actions):
+                next_city = action + 1
+
+                if next_city == current_city or next_city in visited:
+                    p_sas[state, action, state] = 1.0
+                    r_sas[state, action, state] = -1e9
+                    continue
+
+                next_visited_before_current = tuple(sorted(visited))
+                next_row = subset_row_by_city[next_city][next_visited_before_current]
+                next_col = next_city - 1
+                next_state = self._location_to_state((next_row, next_col))
+
+                p_sas[state, action, next_state] = 1.0
+                r_sas[state, action, next_state] = -float(stochastic_duration_matrix[current_city, next_city])
+
+        return p_sas, r_sas
+
+    def model(self, s, a):
+        """Returns vectors p(s'|s,a) and r(s,a,s') for given s and a.
+        Only simulates, does not affect the current agent location."""
+        if self.initialize_model:
+            return self.p_sas[s, a], self.r_sas[s, a]
+        raise ValueError("set initialize_model=True when creating Environment")
+
+    def _build_observation(self):
+        """Build a 4D observation vector for the policy network."""
+        max_city_index = max(1, self.n - 1)
+        max_state_index = max(1, self.n_states - 1)
+        max_cost = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
+        return np.array(
+            [
+                float(self.current_location) / max_city_index,
+                float(self.current_state) / max_state_index,
+                float(len(self.current_visited_cities)) / max(1, self.n),
+                float(self.current_cost) / max_cost,
+            ],
+            dtype=np.float32,
+        )
+
+    def reset(self):
+        """Set the agent back to the start city 1 (depot) and return the initial state."""
+        self.current_location = 0
+        self.current_state = 0 if self.q_table is None else self._location_to_state((0, 0))
+        self.current_visited_cities = {0}
+        self.current_cost = 0.0
+        self.current_step_count = 0
+        self.done = False
+        self.obs = self._build_observation()
+        return self.obs, {}
+
+    def step(self, action):
+        """Advance one step using a city-selection action."""
+        if not hasattr(self, "obs"):
+            self.reset()
+
+        if self.done:
+            return self.obs, 0.0, True, False, {}
+
+        action = int(action)
+        next_city = action + 1 if action in (0, 1) else action
+
+        duration_matrix = self.duration_matrix
+        if duration_matrix is None:
+            raise ValueError("Duration matrix has not been initialized.")
+
+        invalid_action = (
+            next_city <= 0
+            or next_city >= self.n
+            or next_city in self.current_visited_cities
+        )
+
+        reward = 0.0
+        if invalid_action:
+            reward = -1e9
+        else:
+            reward = -float(duration_matrix[self.current_location][next_city])
+            self.current_cost += -reward
+            self.current_location = next_city
+            self.current_visited_cities.add(next_city)
+
+            if len(self.current_visited_cities) == self.n:
+                reward -= float(duration_matrix[self.current_location][0])
+                self.current_cost += float(duration_matrix[self.current_location][0])
+                self.current_location = 0
+                self.current_visited_cities.add(0)
+                self.done = True
+
+        self.current_state = self.current_location
+        self.current_step_count += 1
+        truncated = not self.done and self.current_step_count >= (self.n + 1)
+        if truncated:
+            self.done = True
+
+        self.obs = self._build_observation()
+        info = {
+            "current_location": self.current_location,
+            "visited_cities": sorted(self.current_visited_cities),
+        }
+        return self.obs, reward, self.done, truncated, info
+
+    def render(self):
+        """Return a lightweight RGB visualization of the current episode state."""
+        if not hasattr(self, "obs"):
+            self.reset()
+
+        canvas = np.zeros((64, 64, 3), dtype=np.uint8)
+        location_scale = max(1, self.n - 1)
+        visited_scale = max(1, self.n)
+
+        x_pos = int(round((self.current_location / location_scale) * 60))
+        x_pos = max(0, min(60, x_pos))
+        canvas[:, x_pos:x_pos + 4, 0] = 220
+        canvas[:, x_pos:x_pos + 4, 1] = 180
+
+        progress = int(round((len(self.current_visited_cities) / visited_scale) * 64))
+        canvas[56:64, :progress, 1] = 220
+        canvas[56:64, :progress, 2] = 80
+
+        cost_cap = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
+        cost_ratio = min(1.0, self.current_cost / cost_cap)
+        cost_width = int(round(cost_ratio * 64))
+        canvas[48:54, :cost_width, 2] = 220
+
+        return canvas
+
+    def close(self):
+        """Compatibility no-op."""
+        return None
 
     def get_duration(self, i, j):
-        return self.durn[i][j]
+        return self.duration_matrix[i][j]
 
     def get_num_cities(self):
         return self.n
@@ -132,7 +331,8 @@ class StochasticTSPEnvironment:
 
     def tour_cost(self, tour):
         """Compute the total travel cost of a tour."""
-        return tour_cost(self.durn, tour)
+        cost_matrix = self.stochastic_duration_matrix if self.stochastic_duration_matrix is not None else self.duration_matrix
+        return tour_cost(cost_matrix, tour)
 
     def __str__(self):
         lines = [f"TSP Instance with {self.n} cities", "duration matrix:"]
@@ -140,6 +340,9 @@ class StochasticTSPEnvironment:
         lines.append(header)
         lines.append("     " + "-" * (6 * self.n))
         for i in range(self.n):
-            row = f"{i + 1:>3} |" + "".join(f"{self.durn[i][j]:>6}" for j in range(self.n))
+            row = f"{i + 1:>3} |" + "".join(f"{self.duration_matrix[i][j]:>6}" for j in range(self.n))
             lines.append(row)
         return "\n".join(lines)
+
+
+TSPEnvironment = StochasticTSPEnvironment
