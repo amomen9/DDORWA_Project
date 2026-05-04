@@ -1,1 +1,0 @@
-ipykernel       # For Jupyter notebook support
