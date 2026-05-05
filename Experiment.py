@@ -289,7 +289,7 @@ def Test_TSP_Policy_Based():
     include_A2C_in_training = False
     a2c_config = {
         "gamma": [0.99],                # list of discount factors to sweep
-        "actor_lr": [0.0001],          # policy learning rate(s) to sweep
+        "actor_lr": [0.0004],          # policy learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
