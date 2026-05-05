@@ -61,13 +61,37 @@ class TSP_Policy_Base_Agent(TSP_Base_Agent):
 
         self.gamma = gamma
 
+    def _get_invalid_action_mask(self):
+        """Return a boolean mask for actions that would revisit a city."""
+        mask = torch.zeros(self.n_actions, dtype=torch.bool)
+        visited_cities = getattr(self.env, "current_visited_cities", None)
+        current_location = getattr(self.env, "current_location", None)
+
+        if not visited_cities:
+            return mask
+
+        for action in range(self.n_actions):
+            next_city = action + 1
+            if next_city in visited_cities or next_city == current_location:
+                mask[action] = True
+
+        return mask
+
     def select_action(self, obs):
         """Sample action a ~ pi_theta(a|s). Returns (action, log_prob)."""
         state = torch.as_tensor(obs, dtype=torch.float32)
         logits = self.actor(state)
-        dist = torch.distributions.Categorical(logits=logits)
-        action = dist.sample()
-        log_prob = dist.log_prob(action)
+        mask = self._get_invalid_action_mask()
+
+        if bool(torch.all(mask)):
+            action = torch.argmax(logits)
+            log_prob = torch.log_softmax(logits, dim=-1)[action]
+        else:
+            masked_logits = logits.masked_fill(mask, -1e9)
+            dist = torch.distributions.Categorical(logits=masked_logits)
+            action = dist.sample()
+            log_prob = dist.log_prob(action)
+
         return int(action.item()), log_prob.squeeze()
 
     def get_value(self, obs):
@@ -91,7 +115,7 @@ class TSP_Policy_Base_Agent(TSP_Base_Agent):
         return returns
 
     def evaluate(self, n_eval_episodes=10):
-        """Evaluate current policy greedily (argmax over logits) on the env."""
+        """Evaluate current policy greedily (argmax over masked logits) on the env."""
         total_returns = []
         for _ in range(n_eval_episodes):
             obs, _ = self.env.reset()
@@ -101,7 +125,11 @@ class TSP_Policy_Base_Agent(TSP_Base_Agent):
                 with torch.no_grad():
                     state = torch.as_tensor(obs, dtype=torch.float32)
                     logits = self.actor(state)
-                    action = int(torch.argmax(logits).item())
+                    mask = self._get_invalid_action_mask()
+                    if bool(torch.all(mask)):
+                        action = int(torch.argmax(logits).item())
+                    else:
+                        action = int(torch.argmax(logits.masked_fill(mask, -1e9)).item())
                 obs, reward, done, truncated, _ = self.env.step(action)
                 ep_return += reward
             total_returns.append(ep_return)

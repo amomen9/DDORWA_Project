@@ -659,7 +659,7 @@ def run_selected_experiments(
         pc["y_max"] = max(pc["y_max"], float(optimal_plot_value))
 
     expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-    legend_headroom = max(90, 80 + 20 * expected_legend_entries)
+    legend_headroom = max(33, 30 + 7.5 * expected_legend_entries)
     for pc in plot_configs:
         pc["plot"].set_ylim(0, pc["y_max"] + legend_headroom)
 

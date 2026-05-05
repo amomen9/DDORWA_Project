@@ -161,7 +161,8 @@ class StochasticTSPEnvironment:
         assert self.DP_Table is not None
         assert self.subset_row_by_city is not None
         assert self.stochastic_duration_matrix is not None
-
+        
+        
         self.p_sas = np.zeros((self.n_states, self.n_actions, self.n_states), dtype=float)
         self.r_sas = np.full((self.n_states, self.n_actions, self.n_states), -1e9, dtype=float)
 
@@ -207,6 +208,8 @@ class StochasticTSPEnvironment:
         """Returns vectors p(s'|s,a) and r(s,a,s') for given s and a.
         Only simulates, does not affect the current agent location."""
         if self.initialize_model:
+            assert self.p_sas is not None
+            assert self.r_sas is not None
             return self.p_sas[s, a], self.r_sas[s, a]
         raise ValueError("set initialize_model=True when creating Environment")
 
@@ -234,6 +237,8 @@ class StochasticTSPEnvironment:
         self.current_cost = 0.0
         self.current_step_count = 0
         self.done = False
+        self.terminated = False
+        self.truncated = False
         self.obs = self._build_observation()
         return self.obs, {}
 
@@ -243,14 +248,15 @@ class StochasticTSPEnvironment:
             self.reset()
 
         if self.done:
-            return self.obs, 0.0, True, False, {}
+            return self.obs, 0.0, self.terminated, self.truncated, {}
 
         action = int(action)
         next_city = action + 1
 
-        duration_matrix = self.duration_matrix
-        if duration_matrix is None:
-            raise ValueError("Duration matrix has not been initialized.")
+        stochastic_duration_matrix = self.stochastic_duration_matrix
+        if stochastic_duration_matrix is None:
+            raise ValueError("Stochastic duration matrix has not been initialized.")
+        assert stochastic_duration_matrix is not None
 
         invalid_action = (
             next_city <= 0
@@ -258,42 +264,59 @@ class StochasticTSPEnvironment:
             or next_city in self.current_visited_cities
         )
 
-        reward = 0.0
         if invalid_action:
             reward = -1e9
-        else:
-            reward = -float(duration_matrix[self.current_location][next_city])
-            self.current_cost += -reward
-            self.current_location = next_city
-            self.current_visited_cities.add(next_city)
-            self.current_subset = frozenset(
-                city for city in self.current_visited_cities
-                if city not in {0, self.current_location}
-            )
-
-            if len(self.current_visited_cities) == self.n:
-                reward -= float(duration_matrix[self.current_location][0])
-                self.current_cost += float(duration_matrix[self.current_location][0])
-                self.current_location = 0
-                self.current_visited_cities.add(0)
-                self.current_subset = frozenset(city for city in self.current_visited_cities if city != 0)
-                self.done = True
-                self.current_state = 0
-            elif self.DP_Table is not None and self.subset_row_by_city is not None:
-                subset_row_by_city = self.subset_row_by_city
-                assert subset_row_by_city is not None
-                assert self.current_subset is not None
-                next_subset = tuple(sorted(self.current_subset))
-                row_map = subset_row_by_city[self.current_location]
-                next_row = row_map[next_subset]
-                next_col = self.current_location - 1
-                self.current_state = self._location_to_state((next_row, next_col))
-            else:
-                self.current_state = 0
-        self.current_step_count += 1
-        truncated = not self.done and self.current_step_count >= (self.n + 1)
-        if truncated:
+            self.current_step_count += 1
             self.done = True
+            self.terminated = True
+            self.truncated = True
+            self.obs = self._build_observation()
+            info = {
+                "current_location": self.current_location,
+                "current_state": self.current_state,
+                "visited_cities": sorted(self.current_visited_cities),
+                "invalid_action": True,
+            }
+            return self.obs, reward, self.terminated, self.truncated, info
+
+        reward = -float(stochastic_duration_matrix[self.current_location][next_city])
+        self.current_cost += -reward
+        self.current_location = next_city
+        self.current_visited_cities.add(next_city)
+        self.current_subset = frozenset(
+            city for city in self.current_visited_cities
+            if city not in {0, self.current_location}
+        )
+
+        self.current_step_count += 1
+        self.terminated = False
+        self.truncated = False
+
+        if len(self.current_visited_cities) == self.n:
+            reward -= float(stochastic_duration_matrix[self.current_location][0])
+            self.current_cost += float(stochastic_duration_matrix[self.current_location][0])
+            self.current_location = 0
+            self.current_visited_cities.add(0)
+            self.current_subset = frozenset(city for city in self.current_visited_cities if city != 0)
+            self.done = True
+            self.terminated = True
+            self.truncated = False
+            self.current_state = 0
+        elif self.current_step_count >= (self.n + 1):
+            self.done = True
+            self.terminated = False
+            self.truncated = True
+        elif self.DP_Table is not None and self.subset_row_by_city is not None:
+            subset_row_by_city = self.subset_row_by_city
+            assert subset_row_by_city is not None
+            assert self.current_subset is not None
+            next_subset = tuple(sorted(self.current_subset))
+            row_map = subset_row_by_city[self.current_location]
+            next_row = row_map[next_subset]
+            next_col = self.current_location - 1
+            self.current_state = self._location_to_state((next_row, next_col))
+        else:
+            self.current_state = 0
 
         self.obs = self._build_observation()
         info = {
@@ -301,7 +324,7 @@ class StochasticTSPEnvironment:
             "current_state": self.current_state,
             "visited_cities": sorted(self.current_visited_cities),
         }
-        return self.obs, reward, self.done, truncated, info
+        return self.obs, reward, self.terminated, self.truncated, info
 
     def render(self):
         """Return a lightweight RGB visualization of the current episode state."""
