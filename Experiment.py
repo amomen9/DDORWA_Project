@@ -27,6 +27,12 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
     """Run the solver on random instances of increasing size."""
     results = []
     for n in sizes:
+        # Memory controller: estimate total DP memory needs and skip DP solve if it exceeds free RAM.
+        # total_dp_runs=1 because scaling experiments run DP once per n.
+        if TSP_DP_Agent.maybe_warn_and_should_skip(n=n, method=method, total_dp_runs=1):
+            results.append((n, None, None, 0.0, 0, "MemoryNotEnough"))
+            break
+
         env = TSPEnvironment.random_instance(n, seed=seed)
         agent = TSP_DP_Agent(env)
 
@@ -198,7 +204,7 @@ def Test_TSP_DP():
 
     
 
-    # ---- 4. Scaling experiments (random symmetric instances) ----------
+    ## ---- 4. Scaling experiments (random symmetric instances) ----------
     # sizes = [6, 8, 10, 12, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
     # results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
     # print_summary_table(results_bu)
@@ -227,11 +233,11 @@ def Test_TSP_Policy_Based():
         [19, 7, 9, 0, 3],
         [8, 11, 7, 3, 0],
     ]
-    # duration_mat = [[x * 10 for x in row] for row in duration_mat]
-    # duration_mat = TSPEnvironment.random_instance(
-    #     n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
-    print(duration_mat)
-    # print (duration_mat)
+    ## duration_mat = [[x * 10 for x in row] for row in duration_mat]
+    ## duration_mat = TSPEnvironment.random_instance(
+    ##     n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
+    ## print(duration_mat)
+
     #################[ Global Parameters ]################
     global_config = {
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
@@ -245,7 +251,7 @@ def Test_TSP_Policy_Based():
         "curve_plot": False,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         # Environment
-        "n_timesteps": 1000000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": len(duration_mat) + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).

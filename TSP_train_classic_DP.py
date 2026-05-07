@@ -531,6 +531,37 @@ def run_DP_experiment(
     """
     n_cities = len(duration_matrix)
 
+    # Memory controller:
+    # For this fixed n, we allocate a DP table for:
+    # - 1 deterministic run
+    # - n_repetitions uncertain runs
+    total_dp_runs = 1 + int(n_repetitions)
+    free_bytes = TSP_DP_Agent.get_free_os_memory_bytes()
+    per_run_bytes = int(TSP_DP_Agent.dp_memory_estimation(n_cities, method=method).get("bytes", 0))
+    needed_bytes = per_run_bytes * int(max(1, total_dp_runs))
+
+    if free_bytes > 0 and needed_bytes > free_bytes:
+        gb_needed = needed_bytes / (1024**3)
+        gb_free = free_bytes / (1024**3)
+        print(
+            f"!!!Memory not enough to run the DP solution!!! Needed memory: {gb_needed:.2f} GB <-> Free OS memory: {gb_free:.2f} GB."
+        )
+        return {
+            "deterministic": {
+                "cost": None,
+                "tours": [],
+                "elapsed": 0.0,
+                "dp_table": None,
+            },
+            "average": {
+                "cost": None,
+                "tours": [],
+                "dp_table_mean": np.array([]),
+                "dp_table_var": np.array([]),
+                "repetitions": [],
+            },
+        }
+
     print(f"\n{'=' * 65}")
     print("  TSP Dynamic Programming Solver")
     print(f"{'=' * 65}")
@@ -685,6 +716,12 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
     """Run the solver on random instances of increasing size."""
     results = []
     for n in sizes:
+        # Memory controller:
+        # scaling experiments do a single DP solve per n, so total_dp_runs=1
+        if TSP_DP_Agent.maybe_warn_and_should_skip(n=n, method=method, total_dp_runs=1):
+            results.append((n, None, None, 0.0, 0, "MemoryNotEnough"))
+            break
+
         env = TSPEnvironment.random_instance(n, seed=seed)
         agent = TSP_DP_Agent(env)
 

@@ -17,7 +17,7 @@ class StochasticTSPEnvironment:
         duration_matrix,
         potential_uncertainty_matrix=None,
         uncertain_routes=None,
-        uncertainty_scale=0.2,
+        uncertainty_scale=0.3,
         uncertainty_symmetric=False,
         initialize_model=False,
         seed=None,
@@ -61,13 +61,13 @@ class StochasticTSPEnvironment:
         return cls(matrix)
 
     @classmethod
-    def generate_stochastic_duration_matrix(cls, duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 1, uncertainty_symmetric=False, seed=None):
+    def generate_stochastic_duration_matrix(cls, duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 0.3, uncertainty_symmetric=False, seed=None):
         """Generate a stochastic duration matrix by adding random uncertainty to a base duration matrix."""
         return generate_random_potential_uncertainty_matrix(
             duration_matrix=duration_matrix,
             min_uncertainty=min_uncertainty,
             max_uncertainty=max_uncertainty,
-            uncertainty_scale=uncertainty_scale,
+            uncertainty_scale=self.uncertainty_scale,
             uncertainty_symmetric=uncertainty_symmetric,
             seed=seed,
         )   

@@ -292,6 +292,66 @@ class TSP_DP_Agent(TSP_Base_Agent):
             "GB": round(total / (1024**3), 4),
         }
 
+    @staticmethod
+    def get_free_os_memory_bytes() -> int:
+        """Best-effort free available RAM in bytes.
+
+        Prefer psutil.virtual_memory().available when available.
+        Fallback to Windows GlobalMemoryStatusEx via ctypes.
+        """
+        try:
+            import psutil  # type: ignore
+
+            return int(psutil.virtual_memory().available)
+        except Exception:
+            pass
+
+        # Windows fallback
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(stat)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+            return int(stat.ullAvailPhys)
+        except Exception:
+            # Unknown free memory
+            return 0
+
+    @staticmethod
+    def should_skip_dp_due_to_memory(n: int, method: str, total_dp_runs: int) -> tuple[bool, int, int]:
+        """Return (skip, needed_bytes, free_bytes)."""
+        free_bytes = TSP_DP_Agent.get_free_os_memory_bytes()
+        per_run = TSP_DP_Agent.dp_memory_estimation(n, method=method).get("bytes", 0)
+        needed_bytes = int(per_run) * int(max(1, total_dp_runs))
+        skip = free_bytes > 0 and needed_bytes > free_bytes
+        return skip, needed_bytes, free_bytes
+
+    @staticmethod
+    def maybe_warn_and_should_skip(n: int, method: str, total_dp_runs: int) -> bool:
+        """If insufficient memory, print the requested warning and return True."""
+        skip, needed_bytes, free_bytes = TSP_DP_Agent.should_skip_dp_due_to_memory(
+            n=n, method=method, total_dp_runs=total_dp_runs
+        )
+        if skip:
+            print(
+                f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_bytes} <-> Free OS memory: {free_bytes}."
+            )
+        return skip
+
 
 if __name__ == "__main__":
     print("This module defines the TSP_DP_Agent class for solving TSP using DP.")
