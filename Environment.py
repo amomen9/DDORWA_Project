@@ -19,7 +19,7 @@ class StochasticTSPEnvironment:
         uncertain_routes=None,
         uncertainty_scale=0.2,
         uncertainty_symmetric=False,
-        initialize_model=True,
+        initialize_model=False,
         seed=None,
     ):
         if uncertain_routes is not None:
@@ -44,14 +44,16 @@ class StochasticTSPEnvironment:
 
         self.uncertainty_inclusion_matrix: np.ndarray | None = None
         self.stochastic_duration_matrix: np.ndarray | None = None
+
+        # Only built when initialize_model=True
         self.DP_Table: np.ndarray | None = None
         self.subset_row_by_city: dict[int, dict[tuple[int, ...], int]] | None = None
         self.p_sas: np.ndarray | None = None
         self.r_sas: np.ndarray | None = None
+
         self.current_subset: frozenset[int] | None = None
 
-        if self.initialize_model:
-            self._construct_model()
+        self._construct_model()
 
     @classmethod
     def from_matrix(cls, matrix):
@@ -112,8 +114,19 @@ class StochasticTSPEnvironment:
                 self.DP_Table[row, current_city - 1] = (subset, current_city)
 
     def _construct_model(self):
-        """Construct the TSP MDP state model and deterministic state-action-state transitions."""
+        """
+        Construct the TSP environment.
 
+        Core (always built):
+        - duration_matrix
+        - uncertainty inclusion matrix
+        - potential uncertainty matrix
+        - stochastic_duration_matrix (used for rewards and tour_cost)
+
+        Heavy (only when initialize_model=True):
+        - DP_Table and subset_row_by_city
+        - p_sas/r_sas transition tensors used by env.model()
+        """
         self.duration_matrix = np.asarray(self.duration_matrix, dtype=float)
 
         self.n = len(self.duration_matrix)
@@ -156,13 +169,15 @@ class StochasticTSPEnvironment:
             self.duration_matrix + self.uncertainty_inclusion_matrix * self.potential_uncertainty_matrix
         )
 
-        self._construct_state_table()
+        if not self.initialize_model:
+            return None
 
+        self._construct_state_table()
         assert self.DP_Table is not None
         assert self.subset_row_by_city is not None
         assert self.stochastic_duration_matrix is not None
-        
-        
+
+        # Transition tensors used by env.model()
         self.p_sas = np.zeros((self.n_states, self.n_actions, self.n_states), dtype=float)
         self.r_sas = np.full((self.n_states, self.n_actions, self.n_states), -1e9, dtype=float)
 
@@ -205,13 +220,13 @@ class StochasticTSPEnvironment:
         return p_sas, r_sas
 
     def model(self, s, a):
-        """Returns vectors p(s'|s,a) and r(s,a,s') for given s and a.
-        Only simulates, does not affect the current agent location."""
-        if self.initialize_model:
-            assert self.p_sas is not None
-            assert self.r_sas is not None
-            return self.p_sas[s, a], self.r_sas[s, a]
-        raise ValueError("set initialize_model=True when creating Environment")
+        """Returns vectors p(s'|s,a) and r(s,a,s') for given s and a."""
+        if self.p_sas is None or self.r_sas is None:
+            raise ValueError(
+                "Transition tensors not initialized. "
+                "Create TSPEnvironment with initialize_model=True to build p_sas/r_sas."
+            )
+        return self.p_sas[s, a], self.r_sas[s, a]
 
     def _build_observation(self):
         """Build a 4D observation vector for the policy network."""
@@ -256,7 +271,6 @@ class StochasticTSPEnvironment:
         stochastic_duration_matrix = self.stochastic_duration_matrix
         if stochastic_duration_matrix is None:
             raise ValueError("Stochastic duration matrix has not been initialized.")
-        assert stochastic_duration_matrix is not None
 
         invalid_action = (
             next_city <= 0
@@ -284,8 +298,7 @@ class StochasticTSPEnvironment:
         self.current_location = next_city
         self.current_visited_cities.add(next_city)
         self.current_subset = frozenset(
-            city for city in self.current_visited_cities
-            if city not in {0, self.current_location}
+            city for city in self.current_visited_cities if city not in {0, self.current_location}
         )
 
         self.current_step_count += 1
@@ -308,8 +321,6 @@ class StochasticTSPEnvironment:
             self.truncated = True
         elif self.DP_Table is not None and self.subset_row_by_city is not None:
             subset_row_by_city = self.subset_row_by_city
-            assert subset_row_by_city is not None
-            assert self.current_subset is not None
             next_subset = tuple(sorted(self.current_subset))
             row_map = subset_row_by_city[self.current_location]
             next_row = row_map[next_subset]
@@ -337,8 +348,8 @@ class StochasticTSPEnvironment:
 
         x_pos = int(round((self.current_location / location_scale) * 60))
         x_pos = max(0, min(60, x_pos))
-        canvas[:, x_pos:x_pos + 4, 0] = 220
-        canvas[:, x_pos:x_pos + 4, 1] = 180
+        canvas[:, x_pos : x_pos + 4, 0] = 220
+        canvas[:, x_pos : x_pos + 4, 1] = 180
 
         progress = int(round((len(self.current_visited_cities) / visited_scale) * 64))
         canvas[56:64, :progress, 1] = 220
@@ -372,7 +383,11 @@ class StochasticTSPEnvironment:
 
     def tour_cost(self, tour):
         """Compute the total travel cost of a tour."""
-        cost_matrix = self.stochastic_duration_matrix if self.stochastic_duration_matrix is not None else self.duration_matrix
+        cost_matrix = (
+            self.stochastic_duration_matrix
+            if self.stochastic_duration_matrix is not None
+            else self.duration_matrix
+        )
         return tour_cost(cost_matrix, tour)
 
     def __str__(self):

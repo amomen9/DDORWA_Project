@@ -11,6 +11,7 @@ and method comparison note on slide 18.
 import sys
 import time
 import tracemalloc
+import numpy as np
 
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
 if _reconfigure is not None:
@@ -195,16 +196,17 @@ def Test_TSP_DP():
     # )
     # print_uncertainty_comparison("Example — Top-down - 5 cities", result)
 
-    return
+    
+
     # ---- 4. Scaling experiments (random symmetric instances) ----------
     sizes = [6, 8, 10, 12, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
     results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
     print_summary_table(results_bu)
 
-    # ---- 5. Top-down scaling (comparison idea, Ref: slide 18) ----------
-    sizes_td = [n for n, _, _, _, _, s in results_bu if s == "OK"]
-    results_td = run_scaling_experiments(sizes_td, method="top_down", seed=42)
-    print_summary_table(results_td)
+    # # ---- 5. Top-down scaling (comparison idea, Ref: slide 18) ----------
+    # sizes_td = [n for n, _, _, _, _, s in results_bu if s == "OK"]
+    # results_td = run_scaling_experiments(sizes_td, method="top_down", seed=42)
+    # print_summary_table(results_td)
 
     print("\nAll experiments finished.")
 
@@ -225,7 +227,11 @@ def Test_TSP_Policy_Based():
         [19, 7, 9, 0, 3],
         [8, 11, 7, 3, 0],
     ]
-
+    duration_mat = [[x * 10 for x in row] for row in duration_mat]
+    duration_mat = TSPEnvironment.random_instance(
+        n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
+    print(duration_mat)
+    # print (duration_mat)
     #################[ Global Parameters ]################
     global_config = {
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
@@ -235,11 +241,11 @@ def Test_TSP_Policy_Based():
         "plot_smoothing_window": [1, 101, 201, 251, 351],  # Use multiple values to plot multiple curves. Default: [1, 51, 101, 201, 251, 301]. Set to [1] to skip smoothing.
         "curve_confidence_interval": 0.6,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
         "curve_shaded_area_opacity": 0.05,  # Opacity of the shaded area for confidence intervals. Default: 0.05 (5% opacity).
-        "use_existing_disk_data": True,     # Whether to use existing data (.xlsx files) from disk if exists.
+        "use_existing_disk_data": False,     # Whether to use existing data (.xlsx files) from disk if exists.
         "curve_plot": False,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         # Environment
-        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 1000000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": len(duration_mat) + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
@@ -391,5 +397,16 @@ def Test_TSP_Policy_Based():
     )
 
 if __name__ == "__main__":
+    # Default to policy-based training to avoid invoking DP scaling
+    # (and dp_memory_estimation) when the goal is AC/A2C/DQN/REINFORCE.
+    # Usage: python Experiment.py dp
+    # mode = sys.argv[1].lower() if len(sys.argv) > 1 else "policy"
+    # print(f"Running in mode: {mode}")
+    print(sys.argv)
     Test_TSP_DP()
-    Test_TSP_Policy_Based()
+#    Test_TSP_Policy_Based()
+    
+    #if mode in {"dp", "held-karp", "classic_dp"}:
+    #    Test_TSP_DP()
+    #else:
+    #    Test_TSP_Policy_Based()

@@ -656,6 +656,16 @@ def run_selected_experiments(
             if benchmark_returns_arr.size:
                 pc["y_max"] = max(pc["y_max"], float(np.max(benchmark_returns_arr)))
         plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
+        x_left = float(plot_obj.ax.get_xlim()[0])
+        plot_obj.ax.text(
+            x_left,
+            optimal_plot_value,
+            f"TSP optimum: {optimal_plot_value:g}",
+            va="bottom",
+            ha="left",
+            fontsize=8,
+            color="k",
+        )
         pc["y_max"] = max(pc["y_max"], float(optimal_plot_value))
 
     expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
