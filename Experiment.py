@@ -199,9 +199,9 @@ def Test_TSP_DP():
     
 
     # ---- 4. Scaling experiments (random symmetric instances) ----------
-    sizes = [6, 8, 10, 12, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
-    results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
-    print_summary_table(results_bu)
+    # sizes = [6, 8, 10, 12, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
+    # results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
+    # print_summary_table(results_bu)
 
     # # ---- 5. Top-down scaling (comparison idea, Ref: slide 18) ----------
     # sizes_td = [n for n, _, _, _, _, s in results_bu if s == "OK"]
@@ -227,9 +227,9 @@ def Test_TSP_Policy_Based():
         [19, 7, 9, 0, 3],
         [8, 11, 7, 3, 0],
     ]
-    duration_mat = [[x * 10 for x in row] for row in duration_mat]
-    duration_mat = TSPEnvironment.random_instance(
-        n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
+    # duration_mat = [[x * 10 for x in row] for row in duration_mat]
+    # duration_mat = TSPEnvironment.random_instance(
+    #     n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
     print(duration_mat)
     # print (duration_mat)
     #################[ Global Parameters ]################
@@ -402,9 +402,9 @@ if __name__ == "__main__":
     # Usage: python Experiment.py dp
     # mode = sys.argv[1].lower() if len(sys.argv) > 1 else "policy"
     # print(f"Running in mode: {mode}")
-    print(sys.argv)
+    # print(sys.argv)
     Test_TSP_DP()
-#    Test_TSP_Policy_Based()
+    Test_TSP_Policy_Based()
     
     #if mode in {"dp", "held-karp", "classic_dp"}:
     #    Test_TSP_DP()

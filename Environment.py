@@ -61,21 +61,35 @@ class StochasticTSPEnvironment:
         return cls(matrix)
 
     @classmethod
+    def generate_stochastic_duration_matrix(cls, duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 1, uncertainty_symmetric=False, seed=None):
+        """Generate a stochastic duration matrix by adding random uncertainty to a base duration matrix."""
+        return generate_random_potential_uncertainty_matrix(
+            duration_matrix=duration_matrix,
+            min_uncertainty=min_uncertainty,
+            max_uncertainty=max_uncertainty,
+            uncertainty_scale=uncertainty_scale,
+            uncertainty_symmetric=uncertainty_symmetric,
+            seed=seed,
+        )   
+        
+        
+    @classmethod
     def random_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
         """Create a random TSP instance."""
         matrix = generate_random_duration_matrix(n, min_durn, max_durn, symmetric, seed)
         return cls(matrix)
 
     @classmethod
-    def random_uncertainty_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
+    def random_uncertainty_instance(cls, n, min_durn=1, max_durn=100, min_uncertainty = 0, max_uncertainty = 10, uncertainty_scale = 0.3, symmetric=True, seed=None):
         """Create a random TSP instance with a random potential uncertainty matrix."""
         duration_matrix = generate_random_duration_matrix(n, min_durn, max_durn, symmetric, seed)
         potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
-            duration_matrix,
-            0,
-            10,
-            symmetric,
-            seed,
+            duration_matrix=duration_matrix,
+            min_uncertainty=min_uncertainty,
+            max_uncertainty=max_uncertainty,
+            uncertainty_scale=uncertainty_scale,
+            uncertainty_symmetric=symmetric,
+            seed=seed,            
         )
         return cls(duration_matrix, potential_uncertainty_matrix=potential_uncertainty_matrix)
 
