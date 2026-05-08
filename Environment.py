@@ -22,29 +22,30 @@ class StochasticTSPEnvironment:
         initialize_model=False,
         seed=None,
     ):
-        if uncertain_routes is not None:
-            if not isinstance(uncertain_routes, list):
-                raise TypeError("uncertain_routes must be a list of (city1, city2) tuples.")
-            for route in uncertain_routes:
-                if not isinstance(route, tuple) or len(route) != 2:
-                    raise TypeError("Each uncertain route must be a tuple of two integers.")
-                city1, city2 = route
-                if not isinstance(city1, int) or not isinstance(city2, int):
-                    raise TypeError("Each uncertain route must contain integer city indices.")
-            self.uncertain_routes = uncertain_routes
-        else:
-            self.uncertain_routes = None
 
+        self.n_cities = len(duration_matrix)
         self.duration_matrix = duration_matrix
         self.potential_uncertainty_matrix = potential_uncertainty_matrix
         self.uncertainty_scale = uncertainty_scale
         self.uncertainty_symmetric = uncertainty_symmetric
         self.initialize_model = initialize_model
         self.seed = seed
-
         self.uncertainty_inclusion_matrix: np.ndarray | None = None
         self.stochastic_duration_matrix: np.ndarray | None = None
 
+        if uncertain_routes is not None:
+            if not isinstance(uncertain_routes, list):
+                raise TypeError("uncertain_routes must be a list of (city_i, city_j) tuples.")
+            for route in uncertain_routes:
+                if not isinstance(route, tuple) or len(route) != 2:
+                    raise TypeError("Each uncertain route must be a tuple of two integers.")
+                city_i, city_j = route
+                if not isinstance(city_i, int) or not isinstance(city_j, int):
+                    raise TypeError("Each uncertain route must contain integer city indices.")
+            self.uncertain_routes = uncertain_routes
+        else:
+            self.uncertain_routes = None
+            
         # Only built when initialize_model=True
         self.DP_Table: np.ndarray | None = None
         self.subset_row_by_city: dict[int, dict[tuple[int, ...], int]] | None = None
@@ -64,7 +65,7 @@ class StochasticTSPEnvironment:
     def generate_stochastic_duration_matrix(cls, duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 0.3, uncertainty_symmetric=False, seed=None):
         """Generate a stochastic duration matrix by adding random uncertainty to a base duration matrix."""
         return generate_random_potential_uncertainty_matrix(
-            duration_matrix=duration_matrix,
+            matrix_length=self.n_cities,
             min_uncertainty=min_uncertainty,
             max_uncertainty=max_uncertainty,
             uncertainty_scale=self.uncertainty_scale,
@@ -84,7 +85,7 @@ class StochasticTSPEnvironment:
         """Create a random TSP instance with a random potential uncertainty matrix."""
         duration_matrix = generate_random_duration_matrix(n, min_durn, max_durn, symmetric, seed)
         potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
-            duration_matrix=duration_matrix,
+            matrix_length=self.n_cities,
             min_uncertainty=min_uncertainty,
             max_uncertainty=max_uncertainty,
             uncertainty_scale=uncertainty_scale,
@@ -153,18 +154,18 @@ class StochasticTSPEnvironment:
 
         if self.uncertain_routes:
             self.uncertainty_inclusion_matrix = np.zeros((self.n, self.n), dtype=float)
-            for city1, city2 in self.uncertain_routes:
-                if city1 < 1 or city1 > self.n or city2 < 1 or city2 > self.n:
+            for city_i, city_j in self.uncertain_routes:
+                if city_i < 1 or city_i > self.n or city_j < 1 or city_j > self.n:
                     raise ValueError(
                         "uncertain_routes entries must use 1-indexed city names within matrix bounds."
                     )
-                self.uncertainty_inclusion_matrix[city1 - 1, city2 - 1] = 1.0
+                self.uncertainty_inclusion_matrix[city_i - 1, city_j - 1] = 1.0
         else:
             self.uncertainty_inclusion_matrix = np.ones((self.n, self.n), dtype=float)
 
         if self.potential_uncertainty_matrix is None:
             self.potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
-                self.duration_matrix,
+                self.n_cities,
                 0,
                 self.uncertainty_scale,
                 self.uncertainty_symmetric,

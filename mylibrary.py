@@ -22,9 +22,9 @@ def generate_random_duration_matrix(n, min_durn=1, max_durn=100, symmetric=True,
     return duration_matrix
 
 
-def generate_random_potential_uncertainty_matrix(duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 1.0, uncertainty_symmetric=False, seed=None):
+def generate_random_potential_uncertainty_matrix(matrix_length, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 1.0, uncertainty_symmetric=False, seed=None):
     """Generate a random uncertainty matrix for n cities."""
-    n = len(duration_matrix)
+    n = matrix_length
     if seed is not None:
         random.seed(seed)
     unc_matrix = np.zeros((n, n))

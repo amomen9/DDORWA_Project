@@ -20,7 +20,7 @@ if _reconfigure is not None:
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
-from TSP_train_classic_DP import run_DP_experiment
+from TSP_train_classic_DP import run_single_DP_experiment
 
 
 def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
@@ -171,34 +171,31 @@ def Test_TSP_DP():
         [19, 7, 9, 0, 3],
         [8, 11, 7, 3, 0],
     ]
-    result = run_DP_experiment(
+    result = run_single_DP_experiment(
         d_lecture,
         "Example (5 cities)",
         method="bottom_up",
         potential_uncertainty_matrix=unc_mat5,
         uncertain_routes=unc_routes5,
-        n_repetitions=1,
     )
     # print_uncertainty_comparison("Example (5 cities)", result)
 
     # ---- 3. Same instances with top-down (Ref: slides 19-21) ----------
-    # result = run_DP_experiment(
+    # result = run_single_DP_experiment(
     #     d_example,
     #     "Assignment Example — Top-down",
     #     method="top_down",
     #     potential_uncertainty_matrix=unc_mat4,
     #     uncertain_routes=unc_routes4,
-    #     n_repetitions=10,
     # )
     # print_uncertainty_comparison("Assignment Example — Top-down", result)
 
-    # result = run_DP_experiment(
+    # result = run_single_DP_experiment(
     #     d_lecture,
     #     "Example — Top-down - 5 cities",
     #     method="top_down",
     #     potential_uncertainty_matrix=unc_mat5,
     #     uncertain_routes=unc_routes5,
-    #     n_repetitions=10,
     # )
     # print_uncertainty_comparison("Example — Top-down - 5 cities", result)
 
