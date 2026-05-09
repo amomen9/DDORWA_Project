@@ -15,6 +15,19 @@ _EPS = 1e-9  # tolerance for floating-point cost comparison
 class TSP_DP_Agent(TSP_Base_Agent):
     """Solves TSP exactly using the Held-Karp DP algorithm."""
 
+    def __init__(self, env):
+        super().__init__(env)
+        # The classic DP solver receives the *known* expected stochastic
+        # matrix D + U * I * 0.5 (provided by the Environment), not the
+        # random per-instance sample used by the training agents.
+        expected = getattr(env, "expected_stochastic_duration_matrix", None)
+        if expected is None:
+            raise ValueError(
+                "Environment must expose expected_stochastic_duration_matrix for the classic DP solver."
+            )
+        self.duration_matrix = expected
+        self.dist = expected
+
     def solve(self, method="bottom_up", max_tours=1000):
         """Solve the TSP instance.
 

@@ -8,10 +8,10 @@ CartPole_PolicyBased A2C agent.
 import numpy as np
 import torch
 
-from TSP_Policy_Base_Agent import TSP_Policy_Base_Agent
+from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
 
 
-class TSP_A2C_Agent(TSP_Policy_Base_Agent):
+class TSP_A2C_Agent(TSP_Policy_Based_Agent):
     """A2C with an n-step bootstrap target for TSP."""
 
     def __init__(self, env,

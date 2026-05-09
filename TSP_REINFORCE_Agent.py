@@ -5,10 +5,10 @@ TSP_REINFORCE_Agent.py - REINFORCE policy-gradient agent for TSP.
 import numpy as np
 import torch
 
-from TSP_Policy_Base_Agent import TSP_Policy_Base_Agent
+from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
 
 
-class TSP_REINFORCE_Agent(TSP_Policy_Base_Agent):
+class TSP_REINFORCE_Agent(TSP_Policy_Based_Agent):
     """REINFORCE (Monte-Carlo policy gradient) for TSP."""
 
     def __init__(self, env,

@@ -5,10 +5,10 @@ TSP_AC_Agent.py - Actor-Critic policy-gradient agent for TSP.
 import numpy as np
 import torch
 
-from TSP_Policy_Base_Agent import TSP_Policy_Base_Agent
+from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
 
 
-class TSP_AC_Agent(TSP_Policy_Base_Agent):
+class TSP_AC_Agent(TSP_Policy_Based_Agent):
     """Actor-Critic with a state-value V critic for TSP."""
 
     def __init__(self, env,

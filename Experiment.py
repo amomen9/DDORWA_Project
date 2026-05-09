@@ -20,7 +20,7 @@ if _reconfigure is not None:
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
-from TSP_train_classic_DP import run_single_DP_experiment
+from TSP_solve_classic_DP import run_single_DP_experiment
 
 
 def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
@@ -178,6 +178,7 @@ def Test_TSP_DP():
         potential_uncertainty_matrix=unc_mat5,
         uncertain_routes=unc_routes5,
     )
+    # print("OK", result["deterministic"]["cost"], result["average"]["cost"])
     # print_uncertainty_comparison("Example (5 cities)", result)
 
     # ---- 3. Same instances with top-down (Ref: slides 19-21) ----------
@@ -201,10 +202,10 @@ def Test_TSP_DP():
 
     
 
-    ## ---- 4. Scaling experiments (random symmetric instances) ----------
-    # sizes = [6, 8, 10, 12, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
-    # results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
-    # print_summary_table(results_bu)
+    # ---- 4. Scaling experiments (random symmetric instances) ----------
+    sizes = [6, 8, 10, 12]#, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
+    results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
+    print_summary_table(results_bu)
 
     # # ---- 5. Top-down scaling (comparison idea, Ref: slide 18) ----------
     # sizes_td = [n for n, _, _, _, _, s in results_bu if s == "OK"]
@@ -407,7 +408,7 @@ if __name__ == "__main__":
     # print(f"Running in mode: {mode}")
     # print(sys.argv)
     Test_TSP_DP()
-    Test_TSP_Policy_Based()
+    #Test_TSP_Policy_Based()
     
     #if mode in {"dp", "held-karp", "classic_dp"}:
     #    Test_TSP_DP()
