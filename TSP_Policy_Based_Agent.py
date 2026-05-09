@@ -1,5 +1,5 @@
 """
-TSP_Policy_Base_Agent.py - Base policy-gradient TSP agent.
+TSP_Policy_Based_Agent.py - Base policy-gradient TSP agent.
 
 Mirrors the CartPole_PolicyBased BaseAgent in structure: builds an actor
 (categorical policy over the n-1 next-city actions) and an optional V or Q
@@ -16,7 +16,7 @@ from TSP_Base_Agent import TSP_Base_Agent
 from functions import Policy_NN, Value_NN
 
 
-class TSP_Policy_Base_Agent(TSP_Base_Agent):
+class TSP_Policy_Based_Agent(TSP_Base_Agent):
     """Base agent for policy-gradient methods on TSP (REINFORCE, AC, A2C).
 
     Subclasses must override `update()`.
