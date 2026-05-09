@@ -1,0 +1,1054 @@
+import numpy as np
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import matplotlib.pyplot as visplt
+import matplotlib.animation
+import torch
+import torch.nn as nn
+import numpy as np
+import Environment as environ
+import functions as fn
+import os
+import time
+from datetime import datetime
+from typing import cast
+from Helper import (
+    LearningCurvePlot,
+    smooth,
+)
+
+
+
+
+# Begin Class TSPAgentPlot ##############################################################
+class TSPAgentPlot:
+    ''' Class for plotting TSP agent behavior during training '''
+    def __init__(self, env, title=None, curve_plot=False, animation_plot=False):
+        self.env = env
+        if curve_plot:
+            self.fig,self.ax = visplt.subplots()
+            ###### Setting plot parameters for better visualization
+            self.ax.set_xlim(-2.4,2.4)
+            self.ax.set_ylim(-0.5,0.5)
+            self.ax.set_xlabel('Cart Position')
+            self.ax.set_ylabel('Pole Angle (radians)')      
+            visplt.rcParams['figure.figsize'] = (8,6) # set default figure size
+            visplt.rcParams['animation.embed_limit'] = (1000*1000)*10*10  # 100 MB
+            mpl.rcParamsDefault.update(visplt.rcParams)
+            visplt.rc('font', size=14)
+            visplt.rc('axes', labelsize=14, titlesize=14)
+            visplt.rc('legend', fontsize=14)
+            visplt.rc('xtick', labelsize=10)
+            visplt.rc('ytick', labelsize=10)
+            visplt.rc('animation', html='jshtml')
+        ##################################################################################################################
+            if title is not None:
+                self.ax.set_title(title)
+    
+    def add_episode(self,obs_history,label=None, ls="solid"):
+        ''' obs_history: list of observations during episode (list of 4D vectors) '''
+        cart_positions = [obs[0] for obs in obs_history]
+        pole_angles = [obs[2] for obs in obs_history]
+        if label is not None:
+            self.ax.plot(cart_positions,pole_angles,label=label, ls=ls)
+        else:
+            self.ax.plot(cart_positions,pole_angles, ls=ls)
+
+
+    def plot_environment(self, env, figsize=(5, 4)):
+        visplt.figure(figsize=figsize)
+        img = env.render()
+        visplt.imshow(img)
+        visplt.axis("off")
+        return img
+
+    # extra code – this cell displays an animation of one episode
+
+    def update_scene(self, num, frames, patch):
+        patch.set_data(frames[num])
+        return patch,
+
+    def plot_animation(self, frames, repeat=False, interval=40):
+        fig = visplt.figure()
+        patch = visplt.imshow(frames[0])
+        visplt.axis('off')
+        visplt.tight_layout(pad=0)
+
+        # Use interactive-mode frame stepping instead of FuncAnimation so that
+        # every single frame is guaranteed to be drawn on all backends (TkAgg
+        # on Windows drops frames when timer-driven redraws can't keep up).
+        pause_sec = interval / 1000.0
+        visplt.ion()
+        try:
+            while True:
+                for frame in frames:
+                    if not visplt.fignum_exists(fig.number):
+                        print(f"\nNumber of frames: {len(frames)}")
+                        return fig
+                    patch.set_data(frame)
+                    fig.canvas.draw_idle()
+                    fig.canvas.flush_events()
+                    visplt.pause(pause_sec)
+                if not repeat:
+                    break
+        finally:
+            visplt.ioff()
+
+        self._last_anim = fig          # keep figure alive
+        print(f"Number of frames: {len(frames)}")
+        return fig
+
+
+
+    @staticmethod
+    def _resolve_action(policy, obs):
+        # Support passing a torch.nn.Module directly as policy.
+        if isinstance(policy, nn.Module):
+            with torch.no_grad():
+                state = torch.as_tensor(obs, dtype=torch.float32)
+                logit = policy(state)
+                prob = torch.sigmoid(logit).item()
+            return int(prob >= 0.5)
+
+        action = policy(obs)
+        if isinstance(action, tuple):
+            action = action[0]
+        if torch.is_tensor(action):
+            action = action.item()
+        return int(action)
+
+    def test_one_episode(self, env, policy=None): # Test one episode of the environment with the given policy, and return the animation and number of steps.
+        if policy is None:
+            policy = globals().get("test_policy")
+        if isinstance(policy, str):
+            policy = getattr(self, policy, None) or globals().get(policy)
+        if not callable(policy):
+            raise TypeError("policy must be a callable or the name of a callable method")
+
+        frames = []
+        obs = env.obs
+        while True:
+            frames.append(env.render())
+            action = self._resolve_action(policy, obs)
+            obs, reward, done, truncated, info = env.step(action)
+            if done or truncated:
+                break
+        env.close()
+        return self.plot_animation(frames), len(frames)
+
+
+# End Class TSPAgentPlot ##############################################################
+
+# Example test policy: move left if pole angle is negative, right if pole angle is positive (this is a very simple heuristic that can solve the TSP environment to some extent, but is not optimal).
+@staticmethod
+def test_policy(obs):
+    angle = obs[2]
+    return 0 if angle < 0 else 1
+# End test policy definition ##############################################################
+
+################[ Value_NN (Critic) ]################
+class Value_NN(nn.Module):      # This is neural network for the critic (Values NN), which can be used as either a state-value critic V_phi(s) or an action-value critic Q_phi(s) depending on the output size and how it's trained.
+    """State-value critic V_phi(s), or Q-value critic Q_phi(s) when used per-action."""
+    def __init__(self, nn_hidden_layer_widths=np.array([64, 64]), output_size=1):
+        super().__init__()
+        hidden_widths = np.asarray(nn_hidden_layer_widths, dtype=np.int32).tolist()
+        if len(hidden_widths) == 0:
+            raise ValueError("nn_hidden_layer_widths must contain at least one hidden-layer width")
+
+        layers = []
+        input_size = 4  # TSP state dimension
+        for width in hidden_widths:
+            layers.append(nn.Linear(input_size, int(width)))
+            layers.append(nn.ReLU())
+            input_size = int(width)
+        layers.append(nn.Linear(input_size, output_size))   # Output layer: 1 for V_phi(s), 2 for Q_phi(s) with two actions
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, state):
+        return self.net(state)
+#########################################################
+
+################[ Policy_NN Class              ]################
+class Policy_NN(nn.Module):
+    def __init__(self, nn_hidden_layer_widths=np.array([5]), output_size=1):     # output_size: 1 for binary (Bernoulli) actions, n_actions for categorical TSP next-city selection.
+        super().__init__()
+        hidden_widths = np.asarray(nn_hidden_layer_widths, dtype=np.int32).tolist()
+        if len(hidden_widths) == 0:
+            raise ValueError("nn_hidden_layer_widths must contain at least one hidden-layer width")
+
+        layers = []
+        input_layer_size = 4  # input layer size (state dimension). Is always 4 for TSP, but we keep it here for generality and readability.
+        for width in hidden_widths:
+            layers.append(nn.Linear(input_layer_size, int(width)))
+            layers.append(nn.ReLU())
+            input_layer_size = int(width)
+        layers.append(nn.Linear(input_layer_size, output_size))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, state):
+        return self.net(state)
+####################################################################
+
+
+
+
+# ── Main orchestrator ─────────────────────────────────────────────────────────
+
+def run_selected_experiments(
+    experiments,
+    *,
+    global_config=None,
+    reinforce_config=None,
+    ac_config=None,
+    a2c_config=None,
+    dqn_config=None,
+):
+    """Orchestrate training, data loading, and plotting for all selected experiments.
+
+    Parameters
+    ----------
+    experiments : list[str]
+        Algorithm names to run. Supported: "REINFORCE", "AC", "A2C", "DQN".
+    global_config : dict
+        Global/shared parameters (benchmark, plotting, environment, seed).
+    reinforce_config : dict or None
+        REINFORCE-specific hyperparameters. Required when "REINFORCE" in experiments.
+    ac_config : dict or None
+        AC-specific hyperparameters. Required when "AC" in experiments.
+    a2c_config : dict or None
+        A2C-specific hyperparameters. Required when "A2C" in experiments.
+    dqn_config : dict or None
+        DQN-specific hyperparameters. Required when "DQN" in experiments.
+    """
+    # ── Unpack global config ──
+    gc = global_config or {}
+    benchmark_curve = gc.get("benchmark_curve", 1)
+    benchmark_name = gc.get("benchmark_name", "Baseline")
+    n_repetitions = int(gc.get("n_repetitions", 5))
+    plot_smoothing_window = gc.get("plot_smoothing_window", np.array([1]))
+    curve_confidence_interval = gc.get("curve_confidence_interval", 0.6)
+    curve_shaded_area_opacity = gc.get("curve_shaded_area_opacity", 0.05)
+    use_existing_disk_data = gc.get("use_existing_disk_data", True)
+    format_sheets = bool(gc.get("format_sheets", False))
+    formatted_sheets = bool(gc.get("formatted_sheets", False))
+    n_timesteps = int(gc.get("n_timesteps", 100000))
+    eval_interval = int(gc.get("eval_interval", 250))
+    max_episode_length = int(gc.get("max_episode_length", 500))
+    base_seed = int(gc.get("base_seed", 42))
+    curve_plot = gc.get("curve_plot", False)
+    animation_plot = gc.get("animation_plot", False)
+    tsp_matrix = gc.get("tsp_matrix", None)
+
+    optimal_episode_return = max_episode_length
+    # optimal_episode_return = gc.get("optimal_episode_return")
+    # if optimal_episode_return is None:
+    #     print("Warning: optimal_episode_return is not set in global_config. Defaulting to max_episode_length.")
+    #     optimal_episode_return = max_episode_length
+    optimal_episode_return = float(optimal_episode_return)
+
+    plot_as_cost = tsp_matrix is not None
+    if plot_as_cost:
+        from TSP_DP_Agent import TSP_DP_Agent
+
+        tsp_duration_matrix = np.asarray(tsp_matrix, dtype=float)
+        tsp_env = environ.TSPEnvironment(
+            tsp_duration_matrix,
+            potential_uncertainty_matrix=np.zeros_like(tsp_duration_matrix, dtype=float),
+            uncertain_routes=[],
+            uncertainty_scale=0.0,
+            uncertainty_symmetric=False,
+            seed=base_seed,
+        )
+        tsp_agent = TSP_DP_Agent(tsp_env)
+        optimal_episode_value, _ = tsp_agent.solve(method="bottom_up", max_tours=1)
+    else:
+        optimal_episode_value = float(optimal_episode_return)
+
+    optimal_plot_value = float(optimal_episode_value)
+
+    # Optional: use one of the trained algorithms' output curve as the benchmark
+    # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
+    # named algorithm is force-included in `experiments` (so its results are
+    # available to use as benchmark), and CSV benchmark loading is skipped.
+    baseline_model = gc.get("baseline_model", None)
+    baseline_algo_upper = str(baseline_model).upper() if baseline_model else None
+    if baseline_algo_upper is not None:
+        already_listed = {str(e).upper() for e in experiments}
+        if baseline_algo_upper not in already_listed:
+            experiments = list(experiments) + [baseline_algo_upper]
+
+    start_time = time.perf_counter()
+    start_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"Experiment started at: {start_human}\n")
+    with open("output.log", "w", encoding="utf-8") as f:
+        f.write(f"Start the process at: {start_human}\n")
+    print(f"Included experiments: {', '.join(experiments)}\n")
+
+    from facilitation_functions import (
+        _build_a2c_jobs,
+        _build_ac_jobs,
+        _build_algo_filename,
+        _build_dqn_jobs,
+        _build_reinforce_jobs,
+        _load_all_excel_curves,
+        _load_results_from_excel,
+        _run_pending_parallel,
+        save_algorithm_workbook,
+    )
+
+    # ── Validate parameters ──
+    curve_confidence_interval = float(curve_confidence_interval)
+    if curve_confidence_interval < 0.0 or curve_confidence_interval >= 1.0:
+        raise ValueError("curve_confidence_interval must be in [0, 1).")
+    shade_ci = curve_confidence_interval > 0.0
+    curve_ci_alpha = 1.0 - curve_confidence_interval if shade_ci else None
+    curve_shaded_area_opacity = float(curve_shaded_area_opacity)
+
+    plot_smoothing_windows = np.atleast_1d(np.asarray(plot_smoothing_window, dtype=np.int32))
+    if plot_smoothing_windows.size < 1:
+        raise ValueError("plot_smoothing_window must contain at least one value.")
+
+    # ── Build setting jobs for each selected algorithm (grouped by algo) ──
+    algo_jobs = {}  # algo_upper -> list of setting_jobs
+    algo_configs_map = {
+        "REINFORCE": reinforce_config,
+        "AC": ac_config,
+        "A2C": a2c_config,
+        "DQN": dqn_config,
+    }
+    all_setting_jobs = []
+    for algo in experiments:
+        algo_upper = algo.upper()
+        jobs = []
+        if algo_upper == "REINFORCE":
+            if reinforce_config is None:
+                raise ValueError("reinforce_config dict is required when REINFORCE is included.")
+            jobs = _build_reinforce_jobs(
+                algo_config=reinforce_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        elif algo_upper == "AC":
+            if ac_config is None:
+                raise ValueError("ac_config dict is required when AC is included.")
+            jobs = _build_ac_jobs(
+                algo_config=ac_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        elif algo_upper == "A2C":
+            if a2c_config is None:
+                raise ValueError("a2c_config dict is required when A2C is included.")
+            jobs = _build_a2c_jobs(
+                algo_config=a2c_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        elif algo_upper == "DQN":
+            if dqn_config is None:
+                raise ValueError("dqn_config dict is required when DQN is included.")
+            jobs = _build_dqn_jobs(
+                dqn_config=dqn_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        else:
+            raise ValueError(f"Unknown algorithm: {algo}")
+        algo_jobs[algo_upper] = jobs
+        all_setting_jobs.extend(jobs)
+
+    # ── Load benchmark ──
+    # When `baseline_model` is set, the baseline curve is taken from that
+    # algorithm's training result later (after the experiments run); skip
+    # the CSV path here and defer benchmark resolution.
+    if baseline_algo_upper is None:
+        benchmark_steps, benchmark_returns_raw = _load_benchmark_curve(
+            benchmark_curve=benchmark_curve,
+            project_eval_interval=eval_interval,
+            project_n_timesteps=n_timesteps,
+            episode_return_column="Episode_Return",
+        )
+    else:
+        benchmark_steps, benchmark_returns_raw = None, None
+        # Default the benchmark legend label to the source algorithm if the
+        # caller didn't override `benchmark_name` themselves.
+        if "benchmark_name" not in gc:
+            benchmark_name = f"{baseline_algo_upper} baseline"
+
+    # ── Prepare one plot per smoothing window ──
+    title_tag = " + ".join(experiments)
+    plot_configs = []
+    for window in plot_smoothing_windows:
+        window = int(window)
+        is_not_smoothed = window <= 1
+        if benchmark_returns_raw is not None:
+            benchmark_values = np.asarray(benchmark_returns_raw, dtype=np.float32)
+            if plot_as_cost:
+                benchmark_values = -benchmark_values
+            benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
+            if not plot_as_cost:
+                benchmark_returns = np.minimum(benchmark_returns, float(optimal_plot_value))
+            pc_benchmark_steps = benchmark_steps
+        else:
+            benchmark_returns = None
+            pc_benchmark_steps = None
+        if is_not_smoothed:
+            plot_obj = LearningCurvePlot(title=f"{title_tag} - not smoothed plot")
+        else:
+            plot_obj = LearningCurvePlot(title=f"{title_tag} - smoothed plot")
+        if plot_as_cost:
+            plot_obj.ax.set_ylabel("Total cost")
+        plot_configs.append({
+            "window": window,
+            "is_not_smoothed": is_not_smoothed,
+            "plot": plot_obj,
+            "benchmark_steps": pc_benchmark_steps,
+            "benchmark_returns": benchmark_returns,
+            "y_max": float(optimal_plot_value),
+        })
+
+    # ── Load existing results or run experiments (per algorithm) ──
+    data_sheets_dir = "data sheets"
+    os.makedirs(data_sheets_dir, exist_ok=True)
+
+    setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = [None] * len(all_setting_jobs)
+    algo_filenames = {}    # algo_upper -> base_filename
+    algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
+    pending_settings = []  # (global_idx, job) — need to be computed
+    algos_needing_save = set()
+
+    # ── Pass 1: load from disk, collect and logically append what still needs running ──
+    offset = 0
+    for algo_upper, jobs in algo_jobs.items():
+        algo_job_offsets[algo_upper] = offset
+        n_jobs = len(jobs)
+        cfg = algo_configs_map[algo_upper]
+        base_filename = _build_algo_filename(algo_upper, cfg, n_repetitions, n_timesteps, eval_interval)
+        algo_filenames[algo_upper] = base_filename
+        excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
+
+        if use_existing_disk_data and os.path.isfile(excel_path):
+            try:
+                algo_results, _mismatches = _load_results_from_excel(
+                    excel_path,
+                    cfg,
+                    formatted_sheets=formatted_sheets,
+                )
+            except Exception as exc:
+                print(f"[{algo_upper}] Existing Excel data is incompatible. Re-running from scratch. Reason: {exc}")
+                algo_results = []
+                _mismatches = {}
+
+            if algo_results:
+                print(f"[{algo_upper}] Loaded {len(algo_results)} matching setting(s) from: {excel_path}")
+                loaded_count = min(len(algo_results), n_jobs)
+                for i, entry in enumerate(algo_results[:loaded_count]):
+                    setting_results[offset + i] = (
+                        entry["learning_curve"],
+                        entry["learning_curve_std"],
+                        entry["timesteps"],
+                    )
+                    jobs[i]["curve_label"] = entry["curve_label"]
+                if len(algo_results) > n_jobs:
+                    print(
+                        f"[{algo_upper}] Ignoring {len(algo_results) - n_jobs} extra matching sheet(s) "
+                        f"because only {n_jobs} job(s) are configured."
+                    )
+                if len(algo_results) < n_jobs:
+                    print(f"[{algo_upper}] Only {len(algo_results)}/{n_jobs} sheets matched. "
+                          f"Running remaining {n_jobs - len(algo_results)} from scratch.")
+                    for i in range(len(algo_results), n_jobs):
+                        pending_settings.append((offset + i, jobs[i]))
+                    algos_needing_save.add(algo_upper)
+            else:
+                mismatch_str = ""
+                if _mismatches:
+                    parts = []
+                    for param, (sheet_val, cfg_val) in _mismatches.items():
+                        cfg_display = (
+                            str(list(cfg_val)) if isinstance(cfg_val, (list, np.ndarray))
+                            else str(cfg_val)
+                        )
+                        parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_display})")
+                    mismatch_str = "  Mismatch reason(s): " + "; ".join(parts)
+                print(f"[{algo_upper}] No matching sheets found in Excel. Re-running from scratch.{mismatch_str}")
+                for i, job in enumerate(jobs):
+                    pending_settings.append((offset + i, job))
+                algos_needing_save.add(algo_upper)
+        else:
+            print(f"[{algo_upper}] Running experiments from scratch.\n")
+            for i, job in enumerate(jobs):
+                pending_settings.append((offset + i, job))
+            algos_needing_save.add(algo_upper)
+
+        offset += n_jobs
+
+    # ── Pass 2: run all pending settings (not found in disk data) in one parallel pool ──
+    if pending_settings:
+        cpu_count = os.cpu_count() or 1
+        total_tasks = len(pending_settings) * n_repetitions
+        max_workers = min(total_tasks, cpu_count)
+        print(f"CPU cores available: {cpu_count}. "
+              f"Total tasks: {total_tasks} "
+              f"({len(pending_settings)} setting(s) × {n_repetitions} rep(s)). "
+              f"Parallel workers: {max_workers}.\n")
+        for global_idx, job in pending_settings:
+            print(f"Setting {global_idx + 1}/{len(all_setting_jobs)}: {job['curve_label']}")
+        print()
+        _run_pending_parallel(
+            pending_settings=pending_settings,
+            n_repetitions=n_repetitions,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            max_episode_length=max_episode_length,
+            base_seed=base_seed,
+            setting_results=setting_results,
+            tsp_matrix=tsp_matrix,
+        )
+
+    # ── Pass 3: save newly computed results per algo to excel files, algo_upper: algorithm name uppercased ──
+    # Append any newly completed settings to the existing workbook using the
+    # shared workbook formatting rules. Existing sheets are preserved and
+    # matching signatures are skipped.
+    for algo_upper in algos_needing_save:
+        jobs = algo_jobs[algo_upper]
+        off = algo_job_offsets[algo_upper]
+        cfg = algo_configs_map[algo_upper]
+        base_filename = algo_filenames[algo_upper]
+        algo_results_to_save = [setting_results[off + i] for i in range(len(jobs))]
+        if any(r is not None for r in algo_results_to_save):
+            save_algorithm_workbook(
+                data_sheets_dir,
+                base_filename,
+                algo_upper,
+                jobs,
+                algo_results_to_save,
+                format_sheets=format_sheets,
+            )
+
+    # ── Resolve baseline curve from a trained algorithm if requested ──
+    # When `baseline_model` is set, take the first setting's mean curve of the
+    # named algorithm and use it as the benchmark in every smoothing-window plot.
+    if baseline_algo_upper is not None and baseline_algo_upper in algo_jobs:
+        off = algo_job_offsets.get(baseline_algo_upper, 0)
+        baseline_result = setting_results[off] if off < len(setting_results) else None
+        if baseline_result is not None:
+            lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result
+            benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
+            benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
+            for pc in plot_configs:
+                smoothed = _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"]))
+                smoothed = np.minimum(smoothed, float(optimal_episode_return))
+                pc["benchmark_steps"] = benchmark_steps
+                pc["benchmark_returns"] = smoothed
+
+    # Collect all generated filenames for this run (used to skip in extra-curve loading)
+    current_basenames = set(f"{fn}.xlsx" for fn in algo_filenames.values())
+
+    # ── Also load all OTHER Excel files from the "data sheets" directory ──
+    # Only files whose algo prefix (first word of filename) matches a selected
+    # algorithm are loaded — this enforces include_<algo>_in_training = False.
+    extra_curves = []
+    if use_existing_disk_data:
+        algo_configs = {k: v for k, v in algo_configs_map.items() if v is not None}
+        all_disk_curves = _load_all_excel_curves(
+            data_sheets_dir,
+            algo_configs,
+            formatted_sheets=formatted_sheets,
+        )
+        for curve_info in all_disk_curves:
+            if curve_info["source_file"] in current_basenames:
+                continue  # skip — already handled above
+            source_algo = os.path.splitext(curve_info["source_file"])[0].upper()
+            if source_algo not in algo_jobs:
+                continue  # include_<algo>_in_training is False — skip
+            extra_curves.append(curve_info)
+        if extra_curves:
+            from collections import Counter
+            counts = Counter(c["source_file"] for c in extra_curves)
+            for fname, n in sorted(counts.items()):
+                print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
+
+    # Update legend headroom for extra curves
+    if extra_curves:
+        total_entries = len(all_setting_jobs) + len(extra_curves) + 2
+        legend_headroom = max(90, 80 + 20 * total_entries)
+        for pc in plot_configs:
+            pc["plot"].set_ylim(0, max_episode_length + legend_headroom)
+
+    # ── 1. Plot current experiment settings across all smoothing windows ──
+    for idx, job in enumerate(all_setting_jobs):
+        lc_raw, lc_std_raw, timesteps = setting_results[idx]
+        curve_label = job["curve_label"]
+        for pc in plot_configs:
+            window = int(pc["window"])
+            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
+            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            if plot_as_cost:
+                plot_values = -lc_w
+                y_cap = None
+            else:
+                plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                y_cap = float(optimal_plot_value)
+            plot_obj = pc["plot"]
+            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label)
+            if plot_values.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
+            if shade_ci:
+                plot_obj.add_shaded_ci(
+                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=n_repetitions,
+                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
+                    y_upper_cap=y_cap,
+                )
+
+    # ── 2. Plot extra curves from other Excel files ──
+    for curve_info in extra_curves:
+        lc_raw = curve_info["learning_curve"]
+        lc_std_raw = curve_info["learning_curve_std"]
+        timesteps = curve_info["timesteps"]
+        curve_label = curve_info["curve_label"]
+        for pc in plot_configs:
+            window = int(pc["window"])
+            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
+            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
+            if plot_as_cost:
+                plot_values = -lc_w
+                y_cap = None
+            else:
+                plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                y_cap = float(optimal_plot_value)
+            plot_obj = pc["plot"]
+            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label, ls="solid")
+            if plot_values.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
+            if shade_ci and "n_repetitions" in curve_info:
+                plot_obj.add_shaded_ci(
+                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(),
+                    n=int(curve_info.get("n_repetitions", n_repetitions)),
+                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
+                    y_upper_cap=y_cap,
+                )
+
+    # ── Add benchmark + optimum to each plot ──
+    for pc in plot_configs:
+        plot_obj = pc["plot"]
+        if pc.get("benchmark_steps") is not None and pc.get("benchmark_returns") is not None:
+            benchmark_steps_arr = cast(np.ndarray, np.array(pc["benchmark_steps"], dtype=np.int32, copy=False))
+            benchmark_returns_arr = cast(np.ndarray, np.array(pc["benchmark_returns"], dtype=np.float32, copy=False))
+            plot_obj.ax.plot(
+                benchmark_steps_arr.tolist(), benchmark_returns_arr.tolist(),
+                label=benchmark_name, ls=":", c="gray",
+            )
+            if benchmark_returns_arr.size:
+                pc["y_max"] = max(pc["y_max"], float(np.max(benchmark_returns_arr)))
+        plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
+        pc["y_max"] = max(pc["y_max"], float(optimal_plot_value))
+
+    expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
+    legend_headroom = max(90, 80 + 20 * expected_legend_entries)
+    for pc in plot_configs:
+        pc["plot"].set_ylim(0, pc["y_max"] + legend_headroom)
+
+    plot_filename_tag = "-".join(e.upper() for e in experiments)
+    
+    #### Save all plots with a filename that includes the experiment names and smoothing window info
+    for pc in plot_configs:
+        window = int(pc["window"])
+        suffix = f"w{window}-not-smoothed" if window <= 1 else f"w{window}-smoothed"
+        pc["plot"].save(f"{plot_filename_tag}_{suffix}.png")
+
+    # ── Optional animation (uses last REINFORCE episode if available) ──
+    if animation_plot and "REINFORCE" in [e.upper() for e in experiments]:
+        from REINFORCE import REINFORCE_Agent, run_reinforce
+
+        rc = reinforce_config or {}
+        actor_hidden_nn = np.asarray(rc.get("actor_hidden_nn", np.array([32, 32])), dtype=np.int32)
+        actor_lr = np.atleast_1d(np.asarray(rc.get("actor_lr", np.array([0.005])), dtype=np.float32))
+        gamma = float(rc.get("gamma", 0.99))
+
+        torch.manual_seed(base_seed)
+        agent = REINFORCE_Agent(
+            actor_hidden_nn=actor_hidden_nn,
+            actor_lr=float(actor_lr[0]),
+            gamma=gamma,
+        )
+        test_env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
+        run_reinforce(agent, test_env, n_timesteps=n_timesteps,
+                      eval_interval=eval_interval, truncation_step=max_episode_length)
+        anim = TSPAgentPlot(
+            test_env, title="TSP Agent Plot",
+            curve_plot=curve_plot, animation_plot=animation_plot,
+        )
+        anim.test_one_episode(
+            test_env,
+            policy=lambda obs: trained_nn_policy(agent.actor, obs),
+        )
+
+    if curve_plot or animation_plot:
+        plt.show()
+
+    total_time = (time.perf_counter() - start_time) / 60.0
+    with open("output.log", "w", encoding="utf-8") as f:
+        f.write(f"Total execution time: {total_time:.3f} minutes\n")
+    print(f"\nExperiment finished in {total_time:.3f} minutes.")
+
+
+
+
+################[ Main Execution Block             ]################
+if __name__ == "__main__":
+    base_seed = 47
+    env=environ.TSPEnvironment.random_instance(4, seed=base_seed)
+    plot=fn.TSPAgentPlot(env, title="Test TSP Agent Plot", curve_plot=False)
+    preview_animation = plot.test_one_episode(env=env, policy="test_policy")
+    plt.show()
+####################################################################
+
+
+def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
+    if plot_smoothing_window is None:
+        return learning_curve
+    max_window = len(learning_curve) if len(learning_curve) % 2 == 1 else len(learning_curve) - 1
+    window = min(int(plot_smoothing_window), max_window)
+    if window >= 3:
+        return smooth(learning_curve, window)
+    return learning_curve
+
+
+def trained_nn_policy(model, obs):
+    """Select the greedy TSP action from a trained policy network."""
+    with torch.no_grad():
+        state = torch.as_tensor(obs, dtype=torch.float32)
+        logits = model(state)
+    return int(torch.argmax(logits).item())
+
+
+def _load_benchmark_curve(
+    benchmark_curve,
+    project_eval_interval,
+    project_n_timesteps,
+    benchmark_eval_interval=250,
+    episode_return_column="Episode_Return",
+):
+    benchmark_files = {
+        1: os.path.join("Baseline data", "BaselineDataTSP_run1.csv"),
+        2: os.path.join("Baseline data", "BaselineDataTSP_run2.csv"),
+    }
+    if benchmark_curve not in benchmark_files:
+        raise ValueError("benchmark_curve must be 1 or 2.")
+
+    data = np.genfromtxt(benchmark_files[benchmark_curve], delimiter=",", names=True)
+    if data.dtype.names is None or episode_return_column not in data.dtype.names:
+        raise ValueError(
+            f"Selected benchmark file does not contain requested column '{episode_return_column}'."
+        )
+
+    env_steps = np.atleast_1d(np.asarray(data["env_step"], dtype=np.float32))
+    returns = np.atleast_1d(np.asarray(data[episode_return_column], dtype=np.float32))
+
+    if env_steps.size == 0 or returns.size == 0:
+        raise ValueError("Selected benchmark file has no usable data.")
+
+    valid_rows = np.isfinite(env_steps) & np.isfinite(returns)
+    env_steps = env_steps[valid_rows]
+    returns = returns[valid_rows]
+
+    if env_steps.size == 0:
+        raise ValueError("Selected benchmark file contains only invalid rows.")
+
+    sort_idx = np.argsort(env_steps)
+    env_steps = env_steps[sort_idx]
+    returns = returns[sort_idx]
+
+    if project_eval_interval != benchmark_eval_interval and env_steps.size >= 2:
+        normalized_steps = np.arange(
+            env_steps[0],
+            env_steps[-1] + project_eval_interval,
+            project_eval_interval,
+            dtype=np.float32,
+        )
+        normalized_steps = normalized_steps[normalized_steps <= env_steps[-1]]
+        returns = np.interp(normalized_steps, env_steps, returns).astype(np.float32)
+        env_steps = normalized_steps
+
+    in_horizon = env_steps <= float(project_n_timesteps)
+    if not np.any(in_horizon):
+        print(
+            f"[benchmark] No benchmark points fall within project_n_timesteps={project_n_timesteps}; "
+            "using the full benchmark curve instead."
+        )
+        return env_steps.astype(np.int32), returns
+
+    env_steps = env_steps[in_horizon]
+    returns = returns[in_horizon]
+    return env_steps.astype(np.int32), returns
+
+
+def average_over_repetitions(
+    method,
+    n_repetitions,
+    n_timesteps,
+    eval_interval,
+    max_episode_length,
+    actor_lr,
+    gamma,
+    actor_hidden_nn=np.array([16, 16]),
+    critic_hidden_nn=np.array([64, 64]),
+    critic_lr=0.001,
+    base_seed=42,
+    plot_smoothing_window=None,
+    return_raw=False,
+    tsp_matrix=None,
+    TN_step=10,
+):
+    """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
+
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from multiprocessing import Manager
+    from Helper import _create_step_progress_bar
+    import time as _time
+
+    returns_over_repetitions = []
+    timesteps = None
+
+    parallel_workers = max(1, min(n_repetitions, os.cpu_count() or 1))
+    use_parallel = parallel_workers > 1 and n_repetitions > 1
+
+    if use_parallel:
+        manager = Manager()
+        step_counters = [manager.Value("i", 0) for _ in range(n_repetitions)]
+        try:
+            with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
+                future_to_rep = {}
+                for rep in range(n_repetitions):
+                    run_seed = base_seed + rep
+                    future = executor.submit(
+                        _run_single_repetition,
+                        method=method,
+                        actor_hidden_nn=actor_hidden_nn,
+                        critic_hidden_nn=critic_hidden_nn,
+                        actor_lr=actor_lr,
+                        critic_lr=critic_lr,
+                        gamma=gamma,
+                        max_episode_length=max_episode_length,
+                        n_timesteps=n_timesteps,
+                        eval_interval=eval_interval,
+                        run_seed=run_seed,
+                        rep_index=rep,
+                        n_repetitions=n_repetitions,
+                        enable_progress_bar=False,
+                        shared_step_counter=step_counters[rep],
+                        tsp_matrix=tsp_matrix,
+                        TN_step=TN_step,
+                    )
+                    future_to_rep[future] = rep
+
+                pbars = [
+                    _create_step_progress_bar(
+                        total=n_timesteps,
+                        desc=f"{method.upper()} Rep {rep + 1}/{n_repetitions}",
+                        position=rep,
+                        leave=True,
+                    )
+                    for rep in range(n_repetitions)
+                ]
+
+                done_futures = set()
+                try:
+                    while len(done_futures) < n_repetitions:
+                        for rep in range(n_repetitions):
+                            current = step_counters[rep].value
+                            delta = current - pbars[rep].n
+                            if delta > 0:
+                                pbars[rep].update(delta)
+
+                        for future in list(future_to_rep):
+                            if future not in done_futures and future.done():
+                                done_futures.add(future)
+                                rep = future_to_rep[future]
+                                rep_returns, rep_timesteps = future.result()
+                                returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
+                                if timesteps is None:
+                                    timesteps = np.asarray(rep_timesteps, dtype=np.int32)
+                                remaining = n_timesteps - pbars[rep].n
+                                if remaining > 0:
+                                    pbars[rep].update(remaining)
+
+                        _time.sleep(0.25)
+                finally:
+                    for pb in pbars:
+                        pb.close()
+                    print()
+        finally:
+            manager.shutdown()
+    else:
+        for rep in range(n_repetitions):
+            run_seed = base_seed + rep
+            rep_returns, rep_timesteps = _run_single_repetition(
+                method=method,
+                actor_hidden_nn=actor_hidden_nn,
+                critic_hidden_nn=critic_hidden_nn,
+                actor_lr=actor_lr,
+                critic_lr=critic_lr,
+                gamma=gamma,
+                max_episode_length=max_episode_length,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                run_seed=run_seed,
+                rep_index=rep,
+                n_repetitions=n_repetitions,
+                enable_progress_bar=True,
+                tsp_matrix=tsp_matrix,
+                TN_step=TN_step,
+            )
+            returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
+            if timesteps is None:
+                timesteps = np.asarray(rep_timesteps, dtype=np.int32)
+
+    min_length = min(len(rep_returns) for rep_returns in returns_over_repetitions)
+    returns_over_repetitions = [
+        np.asarray(rep_returns[:min_length], dtype=np.float32)
+        for rep_returns in returns_over_repetitions
+    ]
+    if timesteps is not None:
+        timesteps = np.asarray(timesteps[:min_length], dtype=np.int32)
+
+    all_returns = np.array(returns_over_repetitions)
+    learning_curve = np.mean(all_returns, axis=0)
+    learning_curve_std = (
+        np.std(all_returns, axis=0, ddof=1)
+        if all_returns.shape[0] > 1
+        else np.zeros_like(learning_curve)
+    )
+    learning_curve = _apply_optional_smoothing(learning_curve, plot_smoothing_window)
+    learning_curve_std = _apply_optional_smoothing(learning_curve_std, plot_smoothing_window)
+
+    if return_raw:
+        raw_returns = np.asarray(returns_over_repetitions, dtype=np.float32)
+        return learning_curve, learning_curve_std, timesteps, raw_returns
+    return learning_curve, learning_curve_std, timesteps
+
+
+def _run_single_repetition(
+    method,
+    actor_hidden_nn,
+    critic_hidden_nn=np.array([64, 64]),
+    actor_lr=0.001,
+    critic_lr=0.001,
+    gamma=0.99,
+    max_episode_length=500,
+    n_timesteps=1000000,
+    eval_interval=250,
+    run_seed=42,
+    rep_index=0,
+    n_repetitions=1,
+    enable_progress_bar=True,
+    shared_step_counter=None,
+    n_agent_state_elements=4,
+    n_actions=2,
+    TN_step=10,
+    tsp_matrix=None,
+):
+    """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
+
+    Dispatches to the new TSP-specific agents + step-based loops in
+    ``TSP_train_<algo>.py``. When ``tsp_matrix`` is provided, the env is
+    built from that fixed duration matrix; otherwise a random 4-city
+    instance is used.
+    """
+
+    import torch
+    import Environment as environ
+
+    torch.manual_seed(run_seed)
+
+    if tsp_matrix is not None:
+        env = environ.TSPEnvironment.from_matrix(np.asarray(tsp_matrix, dtype=float))
+    else:
+        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
+
+    if method == "REINFORCE":
+        from TSP_REINFORCE_Agent import TSP_REINFORCE_Agent
+        from TSP_train_REINFORCE import run_TSP_reinforce
+
+        agent = TSP_REINFORCE_Agent(
+            env,
+            actor_hidden_nn=actor_hidden_nn,
+            actor_lr=actor_lr,
+            gamma=gamma,
+        )
+        rep_returns, rep_timesteps = run_TSP_reinforce(
+            agent,
+            env,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            truncation_step=max_episode_length,
+            enable_progress_bar=enable_progress_bar,
+            progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
+            shared_step_counter=shared_step_counter,
+        )
+    elif method == "ac":
+        from TSP_AC_Agent import TSP_AC_Agent
+        from TSP_train_AC import run_TSP_ac
+
+        agent = TSP_AC_Agent(
+            env,
+            actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
+            actor_lr=actor_lr,
+            critic_lr=critic_lr,
+            gamma=gamma,
+        )
+        rep_returns, rep_timesteps = run_TSP_ac(
+            agent,
+            env,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            enable_progress_bar=enable_progress_bar,
+            progress_bar_desc=f"AC Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
+            shared_step_counter=shared_step_counter,
+        )
+    elif method == "a2c":
+        from TSP_A2C_Agent import TSP_A2C_Agent
+        from TSP_train_A2C import run_TSP_a2c
+
+        agent = TSP_A2C_Agent(
+            env,
+            actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
+            actor_lr=actor_lr,
+            critic_lr=critic_lr,
+            gamma=gamma,
+            TN_step=TN_step,
+        )
+        rep_returns, rep_timesteps = run_TSP_a2c(
+            agent,
+            env,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            truncation_step=max_episode_length,
+            enable_progress_bar=enable_progress_bar,
+            progress_bar_desc=f"A2C Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
+            shared_step_counter=shared_step_counter,
+        )
+    else:
+        raise ValueError(f"Unknown method: {method}")
+
+    return rep_returns, rep_timesteps
