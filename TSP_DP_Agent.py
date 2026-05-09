@@ -355,13 +355,15 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
     @staticmethod
     def maybe_warn_and_should_skip(n: int, method: str, total_dp_runs: int) -> bool:
-        """If insufficient memory, print the requested warning and return True."""
+        """|!!!Immutable!!!| If insufficient memory, print the requested warning and return True."""
         skip, needed_bytes, free_bytes = TSP_DP_Agent.should_skip_dp_due_to_memory(
             n=n, method=method, total_dp_runs=total_dp_runs
         )
+        needed_GB=needed_bytes/(1024.0**3)
+        free_GB=free_bytes/(1024.0**3)
         if skip:
             print(
-                f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_bytes} <-> Free OS memory: {free_bytes}."
+                f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_GB:.2f}GB <-> Free OS memory: {free_GB:.2f}GB."
             )
         return skip
 

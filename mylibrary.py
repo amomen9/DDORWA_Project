@@ -51,7 +51,14 @@ def generate_random_duration_matrix(n, min_durn=1, max_durn=100, symmetric=True,
     return duration_matrix
 
 
-def generate_random_potential_uncertainty_matrix(duration_matrix, min_uncertainty=0.0, max_uncertainty=10.0, uncertainty_scale = 1.0, uncertainty_symmetric=False, seed=None):
+def generate_random_potential_uncertainty_matrix(
+    duration_matrix,
+    min_uncertainty=0.0,
+    max_uncertainty=10.0,
+    uncertainty_scale = 1.0,
+    uncertainty_symmetric=False,
+    seed=None
+    ):
     """Generate a random uncertainty matrix for n cities."""
     n = len(duration_matrix)
     min_element = np.min(duration_matrix)
@@ -62,10 +69,11 @@ def generate_random_potential_uncertainty_matrix(duration_matrix, min_uncertaint
     for i in range(n):
         for j in range(i + 1, n):
             u = stochasticity_distribution_sampler(
-                lower_bound=min_element * uncertainty_scale,
-                upper_bound=max_element * uncertainty_scale,
+                lower_bound=min_element,
+                upper_bound=max_element,
                 distribution_type="uniform",
-            )
+            ) * uncertainty_scale
+            u = round(u, 2)  # Round to 2 decimal places for cleaner output
             if u < min_uncertainty:
                 u = min_uncertainty
             elif u > max_uncertainty:
@@ -75,10 +83,11 @@ def generate_random_potential_uncertainty_matrix(duration_matrix, min_uncertaint
                 unc_matrix[j][i] = u
             else:
                 u = stochasticity_distribution_sampler(
-                    lower_bound=min_element * uncertainty_scale,
-                    upper_bound=max_element * uncertainty_scale,
+                    lower_bound=min_element,
+                    upper_bound=max_element,
                     distribution_type="uniform",
-                )
+                ) * uncertainty_scale
+                u = round(u, 2)  # Round to 2 decimal places for cleaner output
                 if u < min_uncertainty:
                     u = min_uncertainty
                 elif u > max_uncertainty:
@@ -112,7 +121,8 @@ def generate_dynamic_noise_matrix(
                 lower_bound=0,
                 upper_bound=potential_uncertainty_matrix[i][j],
                 distribution_type="uniform",
-            )
+            ) * uncertainty_scale
+            u = round(u, 2)  # Round to 2 decimal places for cleaner output
             if u < min_uncertainty:
                 u = min_uncertainty
             elif u > max_uncertainty:
@@ -126,7 +136,8 @@ def generate_dynamic_noise_matrix(
                     lower_bound=0,
                     upper_bound=potential_uncertainty_matrix[j][i],
                     distribution_type="uniform",
-                )
+                ) * uncertainty_scale
+                u = round(u, 2)  # Round to 2 decimal places for cleaner output
                 if u < min_uncertainty:
                     u = min_uncertainty
                 elif u > max_uncertainty:

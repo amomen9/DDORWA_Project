@@ -247,7 +247,13 @@ def run_selected_experiments(
     optimal_episode_return = float(optimal_episode_return)
 
     plot_as_cost = tsp_matrix is not None
-    if plot_as_cost:
+    tsp_optimal_cost = gc.get("TSP_Optimal_Cost", None)
+
+    # If the caller explicitly provides the known TSP optimum cost, use it for
+    # the "TSP optimum" line in the plot.
+    if plot_as_cost and tsp_optimal_cost is not None:
+        optimal_episode_value = float(tsp_optimal_cost)
+    elif plot_as_cost:
         from TSP_DP_Agent import TSP_DP_Agent
 
         tsp_duration_matrix = np.asarray(tsp_matrix, dtype=float)
@@ -661,7 +667,7 @@ def run_selected_experiments(
             x_left,
             optimal_plot_value,
             f"TSP optimum: {optimal_plot_value:g}",
-            va="bottom",
+            va="top",
             ha="left",
             fontsize=8,
             color="k",

@@ -22,3 +22,4 @@ class TSP_Base_Agent:
 
     def solve(self, *args, **kwargs):
         raise NotImplementedError("Subclasses must implement solve().")
+    

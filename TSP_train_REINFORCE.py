@@ -87,6 +87,7 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
                     last_progress_update = global_step
 
                 if global_step % eval_interval == 0 and eval_write_idx < data_count:
+                    # Record the return from the most recently completed episode at this eval point, noisy estimate but faster.
                     eval_returns[eval_write_idx] = last_episode_return
                     eval_timesteps[eval_write_idx] = global_step
                     eval_write_idx += 1
