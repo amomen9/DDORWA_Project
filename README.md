@@ -1,12 +1,16 @@
-# Stochastic TSP Comparison Project
+# Stochastic TSP Solution Comparison
 
-This project compares three approaches for solving small Travelling Salesman Problem (TSP) instances with uncertain travel times:
+This branch only updated this file from Arie's implementation: 
+```
+environment.py
+```
+This branch added these two files:
+```
+TSP_Heuristic_Agent.py
+EXP_ALL.py
+```
 
-1. **Dynamic Programming (DP)**: exact fixed-route planner using Held-Karp.
-2. **A2C**: learning agent trained by interacting with the stochastic TSP environment.
-3. **Heuristic**: non-learning traffic-aware greedy/lookahead policy.
-
-The main final experiment is in `EXP_ALL.py`. It runs all three agents on the same two TSP instances and evaluates them under the same realized traffic seeds.
+The main final experiment is in `EXP_ALL.py`. It runs three agents (DP, A2C, Heuristic) on the same two TSP instances and evaluates them under the same realized traffic seeds.
 
 ---
 
@@ -47,13 +51,9 @@ The main final experiment is in `EXP_ALL.py`. It runs all three agents on the sa
 
 ### Install dependencies
 
-Use a Python environment with the common scientific stack installed:
-
 ```bash
 pip install numpy torch tqdm matplotlib pandas openpyxl scipy
 ```
-
-Some auxiliary plotting/data-loading functions may use additional packages depending on which older scripts you run, but the final `EXP_ALL.py` experiment mainly needs `numpy`, `torch`, and standard Python libraries, plus the project files.
 
 ### Run a quick smoke test
 
@@ -97,19 +97,6 @@ Arguments:
 | `--out DIR` | Output directory. |
 | `--a2c4 N` | A2C training timesteps for the 4-node instance. |
 | `--a2c5 N` | A2C training timesteps for the 5-node instance. |
-
-### Output files
-
-After running `EXP_ALL.py`, the output directory contains:
-
-| File | Meaning |
-|---|---|
-| `config.json` | Experiment configuration used for the run. |
-| `summary.csv` | Aggregated comparison table by instance and agent. |
-| `solutions.csv` | Simple per-run routes and total costs. |
-| `solutions_detailed.json` | Detailed per-step records, including rewards, actions, realized edge information, and agent metadata. |
-| `Example_4_nodes/` | Saved DP solution and A2C model for the 4-node instance. |
-| `Example_5_nodes/` | Saved DP solution and A2C model for the 5-node instance. |
 
 ---
 
@@ -183,25 +170,13 @@ The environment has two modes.
 
 ### Deterministic/fixed mode
 
-When `use_realized_feedback=False`, `env.step(action)` uses the base duration matrix. This keeps the old DP logic stable because DP assumes a fixed cost matrix.
+The base duration matrix. This keeps the old DP logic stable because DP assumes a fixed cost matrix.
 
 ### Realized stochastic feedback mode
 
-When `use_realized_feedback=True`, the environment samples a hidden realized duration matrix on reset:
+The environment samples a hidden realized duration matrix.
 
-```text
-realized_duration = base_duration + realized_delay
-```
-
-For the default `uniform` delay distribution:
-
-```text
-realized_delay_ij ~ Uniform(0, potential_uncertainty_ij)
-```
-
-but only for active uncertain routes. Non-active routes have zero realized delay.
-
-At every step, the reward is the negative realized travel cost:
+At every step, the reward is the negative realized random travel cost:
 
 ```text
 reward = -actual_edge_cost
@@ -209,11 +184,9 @@ reward = -actual_edge_cost
 
 At the final visited city, the environment also adds the realized cost of returning to the depot.
 
-Important detail: the current implementation samples one realized traffic matrix per episode/reset, not a new independent delay at every edge. So every step receives realized feedback, but the hidden traffic realization is fixed within that episode.
+### How each agent gets feedback
 
-### How each agent interacts with the environment
-
-| Agent | Planning/training environment | Evaluation environment | Random feedback? | Why |
+| Agent | Planning/training environment | Evaluation environment | Random feedback? | Details |
 |---|---|---|---|---|
 | DP | Fixed expected planning matrix | Realized stochastic env | No during planning; yes during evaluation | DP needs a fixed matrix to solve exactly. In evaluation, its fixed route is tested under the same realized traffic conditions as the other agents. |
 | A2C | Realized stochastic env | Realized stochastic env | Yes | A2C is a learning agent, so it should learn from the actual reward signal produced by stochastic travel times. |
@@ -306,10 +279,3 @@ The heuristic selects the feasible action with the highest score. It does not kn
 
 ---
 
-## 6. Notes on interpretation
-
-- Total cost in the output is `-total_return`, because rewards are negative travel costs.
-- DP is exact only for the fixed planning matrix it solves. It is not adaptive during stochastic evaluation.
-- A2C and Heuristic interact online with the environment, but only A2C learns from experience.
-- The final comparison is fair in the sense that DP, A2C, and Heuristic are evaluated using the same random seed for each evaluation run of each instance.
-- The default random feedback model is episode-level stochastic traffic: one hidden realized matrix is sampled at reset, then used for all steps in that episode.
