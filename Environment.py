@@ -211,10 +211,12 @@ class StochasticTSPEnvironment:
             seed=self.seed,
         )
 
+        # Effective noise: only edges in `uncertainty_inclusion_matrix` contribute.
+        # Shape matches `duration_matrix`.
+        self.effective_noise_matrix = self.noise_matrix * self.uncertainty_inclusion_matrix
+
         # Training-side matrix: agents observe entries one-at-a-time via step().
-        self.stochastic_duration_matrix = (
-            self.duration_matrix + self.noise_matrix * self.uncertainty_inclusion_matrix
-        )
+        self.stochastic_duration_matrix = self.duration_matrix + self.effective_noise_matrix
 
         # DP-side matrix: noise[i,j] ~ Uniform(0, U[i,j]) ⇒ E[noise] = U/2.
         self.expected_stochastic_duration_matrix = (
@@ -368,6 +370,32 @@ class StochasticTSPEnvironment:
     def close(self):
         """Compatibility no-op."""
         return None
+
+    def destroy_state_table(self):
+        """Free DP state-encoding memory without destroying the environment.
+
+        This releases:
+          - self.DP_Table
+          - self.subset_row_by_city
+
+        After calling this, `step()` will fall back to setting `current_state = 0`
+        (because the state table is unavailable), but the environment instance
+        (duration/noise matrices etc.) remains usable.
+
+        Notes
+        -----
+        Any direct calls to internal helpers like `_state_to_location()` or
+        `_location_to_state()` will raise a ValueError after the table is
+        destroyed.
+        """
+        self.DP_Table = None
+        self.subset_row_by_city = None
+        self.current_subset = None
+        self.initialize_model = False
+
+        # Best-effort cleanup (especially helpful for large object-dtype arrays)
+        import gc
+        gc.collect()
 
     def get_duration(self, i, j):
         return self.duration_matrix[i][j]
