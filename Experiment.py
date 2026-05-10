@@ -168,10 +168,10 @@ def Test_TSP_DP():
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
-            duration_matrix=d_example, #generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
+            duration_matrix=generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
             potential_uncertainty_matrix=None,
-            uncertain_routes=[(1, 2), (1, 3)],
-            uncertainty_scale=0.0,
+            uncertain_routes=[(1, 2),(1, 3),(1, 4)],
+            uncertainty_scale=0.3,
             uncertainty_symmetric=True,
             initialize_model=True,
             seed=None,                     
@@ -271,20 +271,20 @@ def Test_TSP_DP():
 
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 1,                 # Default: 5
+        "n_repetitions": 6,                 # Default: 5
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
         "plot_smoothing_window": [1, 101, 201, 251, 351],  # Use multiple values to plot multiple curves. Default: [1, 51, 101, 201, 251, 301]. Set to [1] to skip smoothing.
-        "curve_confidence_interval": 0.6,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
+        "curve_confidence_interval": 0.95,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
         "curve_shaded_area_opacity": 0.05,  # Opacity of the shaded area for confidence intervals. Default: 0.05 (5% opacity).
-        "use_existing_disk_data": True,      # Whether to use existing data (.xlsx files) from disk if exists.
+        "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         "curve_plot": True,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
         "Environment": env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 40000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
@@ -296,7 +296,7 @@ def Test_TSP_DP():
 
     ###############[ Training hyperparameters ]##############
     # ------------- Algorithm Type: REINFORCE hyperparameters (optimal) ----
-    include_REINFORCE_in_training = True
+    include_REINFORCE_in_training = False
     reinforce_config = {
         "gamma": [0.99],                # list of discount factors to sweep
         "actor_lr": [0.001],            # actor learning rate(s) to sweep
@@ -310,7 +310,7 @@ def Test_TSP_DP():
     # ------------- End REINFORCE hyperparameters -----------
 
     # ------------- Algorithm Type: AC hyperparameters (optimal) ----
-    include_AC_in_training = True
+    include_AC_in_training = False
     ac_config = {
         "gamma": [0.99],
         "actor_lr": [0.001],                   # 2D actor learning rate(s) to sweep

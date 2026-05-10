@@ -30,6 +30,7 @@ def run_TSP_ac(agent, env, n_timesteps=200000, eval_interval=250,
     -------
     (eval_returns, eval_timesteps) : np.ndarray, np.ndarray
     """
+    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
     states, log_probs, rewards = [], [], []
 
     state, _ = env.reset()

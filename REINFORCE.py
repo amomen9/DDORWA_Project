@@ -32,6 +32,7 @@ def run_reinforce(agent: REINFORCE_Agent, env, n_timesteps=1000000, eval_interva
     progress.  When a shared counter is used, enable_progress_bar is typically
     False (the parent owns the tqdm bars).
     """
+    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
     data_count = math.ceil(n_timesteps / eval_interval)
     eval_returns = np.empty(data_count, dtype=np.float32)
     eval_timesteps = np.empty(data_count, dtype=np.int32)

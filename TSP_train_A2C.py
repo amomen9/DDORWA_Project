@@ -23,12 +23,19 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
                 truncation_step=None, enable_progress_bar=True,
                 progress_bar_desc="TSP A2C Steps",
                 progress_bar_position=None,
-                shared_step_counter=None):
+                shared_step_counter=None,
+                eval_n_episodes=1):
     """A2C step-based training loop for the TSP DP_Table environment.
 
     Episodes terminate when all cities are visited; the agent then performs
     one n-step bootstrapped actor-critic update on the trajectory.
+
+    eval_returns are recorded as GREEEDY evaluation returns (argmax policy),
+    not the last sampled training episode return (which can be much noisier
+    and can bias algorithm comparisons).
     """
+
+    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
     if truncation_step is None:
         truncation_step = int(env.n + 1)
 
@@ -36,6 +43,7 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
     eval_returns = np.empty(data_count, dtype=np.float32)
     eval_timesteps = np.empty(data_count, dtype=np.int32)
     eval_write_idx = 0
+    next_eval_step = eval_interval
 
     global_step = 0
     last_episode_return = 0.0
@@ -82,11 +90,6 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
                         shared_step_counter.value = min(global_step, n_timesteps)
                     last_progress_update = global_step
 
-                if global_step % eval_interval == 0 and eval_write_idx < data_count:
-                    eval_returns[eval_write_idx] = last_episode_return
-                    eval_timesteps[eval_write_idx] = global_step
-                    eval_write_idx += 1
-
                 if episode_done or global_step >= n_timesteps:
                     break
 
@@ -101,6 +104,14 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
                 last_episode_return = float(sum(rewards))
                 if pbar is not None:
                     pbar.set_postfix_str(f"episode_return={last_episode_return:.2f}", refresh=False)
+
+            # Record GREEDY evaluation at episode boundary times
+            while eval_write_idx < data_count and global_step >= next_eval_step:
+                eval_returns[eval_write_idx] = float(agent.evaluate(n_eval_episodes=eval_n_episodes))
+                eval_timesteps[eval_write_idx] = next_eval_step
+                eval_write_idx += 1
+                next_eval_step += eval_interval
+
     finally:
         if shared_step_counter is not None:
             shared_step_counter.value = min(global_step, n_timesteps)
@@ -109,7 +120,7 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
         env.close()
 
     if global_step % eval_interval != 0 and eval_write_idx < data_count:
-        eval_returns[eval_write_idx] = last_episode_return
+        eval_returns[eval_write_idx] = float(agent.evaluate(n_eval_episodes=eval_n_episodes))
         eval_timesteps[eval_write_idx] = global_step
         eval_write_idx += 1
 

@@ -400,8 +400,9 @@ def run_selected_experiments(
             "plot": plot_obj,
             "benchmark_steps": pc_benchmark_steps,
             "benchmark_returns": benchmark_returns,
-            "y_max": float(optimal_plot_value) if optimal_plot_value is not None else float("-inf"),
-            "y_min": float(optimal_plot_value) if optimal_plot_value is not None else float("inf"),
+            # Tracks ONLY the curves (no optimum-line). Used for margin computation.
+            "y_max": float("-inf"),
+            "y_min": float("inf"),
         })
 
     # ── Load existing results or run experiments (per algorithm) ──
@@ -567,12 +568,6 @@ def run_selected_experiments(
             for fname, n in sorted(counts.items()):
                 print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
 
-    # Update legend headroom for extra curves
-    if extra_curves:
-        total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-        legend_headroom = max(90, 80 + 20 * total_entries)
-        for pc in plot_configs:
-            pc["plot"].set_ylim(0, max_episode_length + legend_headroom)
 
     # ── 1. Plot current experiment settings across all smoothing windows ──
     for idx, job in enumerate(all_setting_jobs):
@@ -693,28 +688,60 @@ def run_selected_experiments(
                 fontsize=8,
                 color="k",
             )
-            opt = float(optimal_plot_value)
-            pc["y_max"] = max(pc["y_max"], opt)
-            pc["y_min"] = min(pc["y_min"], opt)
         else:
             # No horizontal line, but keep legend entry.
             plot_obj.ax.plot([], [], label="Memory Insufficient", ls="--", c="k")
 
-    expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-    legend_headroom = max(33, 30 + 7.5 * expected_legend_entries)
+    ##############
+    # Legend headroom calculation was moved from here to lower lines
+    ##############
+    opt = None if optimal_plot_value is None else float(optimal_plot_value)
 
     for pc in plot_configs:
-        y_min = float(pc.get("y_min", float("inf")))
-        y_max = float(pc.get("y_max", 0.0))
+        y_min_curves = float(pc.get("y_min", float("inf")))
+        y_max_curves = float(pc.get("y_max", float("-inf")))
 
-        if np.isfinite(y_min):
-            y_range = max(y_max - y_min, 0.0)
-            y_lower = y_min - (y_range / max(plot_trim_margin, 1e-12))
+        # Spec-aligned trimming:
+        # - Below baseline uses the least of (TSP optimum, curves' min)
+        # - Above baseline uses the most of (TSP optimum, curves' max)
+        # - Margin size is computed from curves-only range: (max(curves)-min(curves))/plot_trim_margin
+        if np.isfinite(y_min_curves) and np.isfinite(y_max_curves) and y_max_curves >= y_min_curves:
+            if opt is not None:
+                # "least value" baseline for the lower trim
+                least_value = min(opt, y_min_curves)
+                # "maximum" baseline for the upper trim
+                most_value = max(opt, y_max_curves)
+            else:
+                least_value = y_min_curves
+                most_value = y_max_curves
+
+            # margin = ((max(data)-min(data)) / plot_trim_margin)
+            # where data range spans curves and (optionally) the optimum line.
+            y_range_data = max(most_value - least_value, 0.0)
+            margin = y_range_data / max(plot_trim_margin, 1e-12)
+
+            expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
+            legend_headroom = expected_legend_entries * (most_value-least_value)/10 #max(33, 30 + 7.5 * expected_legend_entries)
+            # Preserve the project's existing larger headroom behavior when extra
+            # curves are loaded from disk.
+            if extra_curves:
+                total_entries = len(all_setting_jobs) + len(extra_curves) + 2
+                legend_headroom = total_entries * (most_value-least_value)/10 #max(90, 80 + 20 * total_entries)
+
+
+            y_lower = least_value - margin
+            y_upper_trimmed = most_value + margin
+            y_upper_final = y_upper_trimmed + legend_headroom
         else:
-            # Fallback (shouldn't normally happen if curves were added)
-            y_lower = 0.0
+            # Fallback: ensure plot still renders.
+            if opt is not None:
+                y_lower = opt - 1.0
+                y_upper_final = opt + legend_headroom
+            else:
+                y_lower = 0.0
+                y_upper_final = legend_headroom
 
-        pc["plot"].set_ylim(y_lower, y_max + legend_headroom)
+        pc["plot"].set_ylim(y_lower, y_upper_final)
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
     

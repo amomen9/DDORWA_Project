@@ -346,7 +346,7 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
 
 
 def _format_route_equivalency_table(
-    rows, max_equivalency_table_rows=10
+    rows, max_equivalency_table_rows=10, show_cost_chain: bool = False
 ):
     """Render the route comparison table as a polished aligned block."""
     headers = [
@@ -356,9 +356,17 @@ def _format_route_equivalency_table(
         "Det Cost",
         "Unc Cost",
         "Extra cost if followed the det route",
-        "Det Individual Route Costs",
-        "Unc Individual Route Costs",
+        "Det Route Costs",
+        "Unc Route Costs",
     ]
+    if show_cost_chain:
+        headers.extend(
+            [
+                "Det Individual Route Costs",
+                "Unc Individual Route Costs",
+            ]
+        )
+
     display_rows = rows[:max_equivalency_table_rows]
 
     def _wrap_header_text(text, max_width):
@@ -384,18 +392,24 @@ def _format_route_equivalency_table(
 
     table_rows = []
     for idx, row in enumerate(display_rows, start=1):
-        table_rows.append(
-            [
-                str(idx),
-                row["deterministic_route"],
-                row["uncertain_route"],
-                row["deterministic_cost"],
-                row["uncertain_cost"],
-                row["extra_cost"],
-                row["deterministic_individual_route_costs"],
-                row["uncertain_individual_route_costs"],
-            ]
-        )
+        row_cells = [
+            str(idx),
+            row["deterministic_route"],
+            row["uncertain_route"],
+            row["deterministic_cost"],
+            row["uncertain_cost"],
+            row["extra_cost"],
+            "N/A",
+            "N/A",
+        ]
+        if show_cost_chain:
+            row_cells.extend(
+                [
+                    row["deterministic_individual_route_costs"],
+                    row["uncertain_individual_route_costs"],
+                ]
+            )
+        table_rows.append(row_cells)
 
     widths = []
     for col_idx in range(len(headers)):
@@ -490,6 +504,7 @@ def _print_trial_summary(
             avg_opt_cost,
         ),
         max_equivalency_table_rows=max_equivalency_table_rows,
+        show_cost_chain=False,
     ):
         print(line)
 
@@ -540,13 +555,12 @@ def run_single_DP_experiment(
                 "repetitions": [],
             },
         }
-    print(f"\n{'=' * 65}")
+    print(f"\n{'=' * 80}")
     print("  TSP Dynamic Programming Solver")
-    print(f"{'=' * 65}")
-    print("  DP experiment (deterministic baseline + single uncertain run)")
-    print(f"{'=' * 65}")
-    print(f"  ({n_cities} cities) - deterministic vs uncertain")
-    print(f"{'=' * 65}")
+    print(f"{'=' * 80}")
+    print(f"  DP experiment for {n_cities} cities (deterministic run + single uncertain run for expected values)")
+    print(f"{'=' * 80}")
+
     matrix_name = _infer_preview_matrix_name(label)
     print(
         format_duration_uncertainty_preview(
@@ -591,6 +605,7 @@ def run_single_DP_experiment(
     unc_elapsed = time.perf_counter() - start
 
     unc_expected_matrix = env.expected_stochastic_duration_matrix
+    print(unc_expected_matrix)
     assert unc_expected_matrix is not None
 
     env.destroy_state_table()

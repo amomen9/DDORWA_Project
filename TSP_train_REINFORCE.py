@@ -23,7 +23,8 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
                       truncation_step=None, enable_progress_bar=True,
                       progress_bar_desc="TSP REINFORCE Steps",
                       progress_bar_position=None,
-                      shared_step_counter=None):
+                      shared_step_counter=None,
+                      eval_n_episodes=1):
     """REINFORCE training loop for the TSP DP_Table environment.
 
     The episode terminates naturally when all cities have been visited
@@ -37,6 +38,8 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
         Episode returns recorded at every ``eval_interval`` env steps, with
         their corresponding global step indices.
     """
+
+    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
     if truncation_step is None:
         truncation_step = int(env.n + 1)
 
@@ -44,6 +47,7 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
     eval_returns = np.empty(data_count, dtype=np.float32)
     eval_timesteps = np.empty(data_count, dtype=np.int32)
     eval_write_idx = 0
+    next_eval_step = eval_interval
 
     global_step = 0
     last_episode_return = 0.0
@@ -86,11 +90,6 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
                         shared_step_counter.value = global_step
                     last_progress_update = global_step
 
-                if global_step % eval_interval == 0 and eval_write_idx < data_count:
-                    # Record the return from the most recently completed episode at this eval point, noisy estimate but faster.
-                    eval_returns[eval_write_idx] = last_episode_return
-                    eval_timesteps[eval_write_idx] = global_step
-                    eval_write_idx += 1
 
                 if done or truncated or global_step >= n_timesteps:
                     break
@@ -98,11 +97,21 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
             last_episode_return = float(sum(episode_rewards))
             agent.update(log_probs=log_probs, rewards=episode_rewards)
 
+            # Record GREEDY evaluation (prevents stale/noisy sampled-episode returns
+            # from biasing the plotted "convergence" values). Do this only at
+            # episode boundaries so we don't corrupt the in-progress env state.
+            while eval_write_idx < data_count and global_step >= next_eval_step:
+                eval_returns[eval_write_idx] = float(agent.evaluate(n_eval_episodes=eval_n_episodes))
+                eval_timesteps[eval_write_idx] = next_eval_step
+                eval_write_idx += 1
+                next_eval_step += eval_interval
+
             if pbar is not None:
                 pbar.set_postfix_str(f"episode_return={last_episode_return:.2f}", refresh=False)
 
         if global_step % eval_interval != 0 and eval_write_idx < data_count:
-            eval_returns[eval_write_idx] = last_episode_return
+            # Final partial window: record one last greedy eval at the actual stop step.
+            eval_returns[eval_write_idx] = float(agent.evaluate(n_eval_episodes=eval_n_episodes))
             eval_timesteps[eval_write_idx] = global_step
             eval_write_idx += 1
     finally:

@@ -117,8 +117,20 @@ class StochasticTSPEnvironment:
 
     @classmethod
     def from_matrix(cls, matrix):
-        """Create a TSP environment from an explicit duration matrix."""
-        return cls(duration_matrix=matrix)
+        """Create a TSP environment from an explicit duration matrix.
+
+        Important: this method treats the provided matrix as the *complete*
+        edge-cost matrix already used for rewards. Therefore it disables any
+        additional uncertainty/noise generation by setting the potential
+        uncertainty to all zeros.
+        """
+        m = np.asarray(matrix, dtype=float)
+        zeros = np.zeros_like(m, dtype=float)
+        return cls(
+            duration_matrix=m,
+            potential_uncertainty_matrix=zeros,
+            uncertainty_scale=0.0,
+        )
 
     @classmethod
     def random_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
@@ -248,6 +260,22 @@ class StochasticTSPEnvironment:
             else:
                 self._construct_state_table()
 
+    # ------------------------------------------------------------------
+    # Reseed Noise Matrix
+    # ------------------------------------------------------------------
+    def reseed_noise(self, new_seed = None):
+        """Resample the noise matrix with a new seed, keeping the same potential uncertainty."""
+        self.seed = new_seed
+        self.noise_matrix = generate_dynamic_noise_matrix(
+            potential_uncertainty_matrix=self.potential_uncertainty_matrix,
+            min_uncertainty=0.0,
+            max_uncertainty=float(np.max(self.potential_uncertainty_matrix)),
+            uncertainty_symmetric=self.uncertainty_symmetric,
+            seed=new_seed,
+        )
+        self.effective_noise_matrix = self.noise_matrix * self.uncertainty_inclusion_matrix
+        self.stochastic_duration_matrix = self.duration_matrix + self.effective_noise_matrix
+    
     # ------------------------------------------------------------------
     # Gym-like API
     # ------------------------------------------------------------------
