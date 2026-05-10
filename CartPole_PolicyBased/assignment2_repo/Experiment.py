@@ -12,8 +12,8 @@ import os
 import json
 import numpy as np
 import time
-from assignment2_repo.Helper import LearningCurvePlot, smooth
-from assignment2_repo.functions import _apply_optional_smoothing, _load_benchmark_curve, average_over_repetitions
+from .Helper import LearningCurvePlot, smooth
+from .functions import _apply_optional_smoothing, _load_benchmark_curve, average_over_repetitions
 from .functions import _fmt, _empty_data_sheets_dir, _save_results_to_excel, _load_results_from_excel
 from .DQN import run_dqn_trial_returns
 

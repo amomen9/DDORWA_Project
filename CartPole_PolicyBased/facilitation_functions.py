@@ -824,7 +824,7 @@ def _dqn_job_kwargs_to_trial_common(job_kwargs: dict[str, Any], eval_interval: i
 
 def _run_dqn_one_rep(trial_common: dict[str, Any], run_seed: int, rep_index: int, n_repetitions: int):
     """Run one DQN repetition. Pickle-safe for ProcessPoolExecutor."""
-    from assignment2_repo.DQN import run_dqn_trial_returns
+    from CartPole_PolicyBased.assignment2_repo.DQN import run_dqn_trial_returns
     return run_dqn_trial_returns(
         seed=run_seed,
         trial_run_index=rep_index + 1,
@@ -880,7 +880,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                     else:
                         future = executor.submit(
                             _run_single_repetition,
-                            method=method,
+                            policy_based_method=method,
                             actor_hidden_nn=kw["actor_hidden_nn"],
                             critic_hidden_nn=kw.get("critic_hidden_nn", np.array([64, 64])),
                             actor_lr=kw["actor_lr"],
@@ -952,7 +952,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
 def _run_dqn_repetitions(job_kwargs: dict[str, Any]):
     """Run n_repetitions of DQN via assignment2_repo and return (mean, std, timesteps).
     Uses ProcessPoolExecutor for parallel trials, matching assignment2_repo pattern."""
-    from assignment2_repo.DQN import run_dqn_trial_returns
+    from CartPole_PolicyBased.assignment2_repo.DQN import run_dqn_trial_returns
 
     kw: dict[str, Any] = dict(job_kwargs)
     n_repetitions = int(kw.pop("n_repetitions"))

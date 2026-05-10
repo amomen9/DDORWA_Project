@@ -379,7 +379,7 @@ def run_selected_experiments(
     setting_results = [None] * len(all_setting_jobs)
     algo_filenames = {}    # algo_upper -> base_filename
     algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
-    pending_settings = []  # (global_idx, job) — need to be computed
+    pending_settings = []  # (global_idx, job) - need to be computed
     algos_needing_save = set()
 
     # ── Pass 1: load from disk, collect and logically append what still needs running ──
@@ -495,7 +495,7 @@ def run_selected_experiments(
 
     # ── Also load all OTHER Excel files from the "data sheets" directory ──
     # Only files whose algo prefix (first word of filename) matches a selected
-    # algorithm are loaded — this enforces include_<algo>_in_training = False.
+    # algorithm are loaded - this enforces include_<algo>_in_training = False.
     extra_curves = []
     if use_existing_disk_data:
         algo_configs = {k: v for k, v in algo_configs_map.items() if v is not None}
@@ -506,10 +506,10 @@ def run_selected_experiments(
         )
         for curve_info in all_disk_curves:
             if curve_info["source_file"] in current_basenames:
-                continue  # skip — already handled above
+                continue  # skip - already handled above
             source_algo = os.path.splitext(curve_info["source_file"])[0].upper()
             if source_algo not in algo_jobs:
-                continue  # include_<algo>_in_training is False — skip
+                continue  # include_<algo>_in_training is False - skip
             extra_curves.append(curve_info)
         if extra_curves:
             from collections import Counter
@@ -742,7 +742,7 @@ def average_over_repetitions(
                     run_seed = base_seed + rep
                     future = executor.submit(
                         _run_single_repetition,
-                        method=method,
+                        policy_based_method=method,
                         actor_hidden_nn=actor_hidden_nn,
                         critic_hidden_nn=critic_hidden_nn,
                         actor_lr=actor_lr,
@@ -801,7 +801,7 @@ def average_over_repetitions(
         for rep in range(n_repetitions):
             run_seed = base_seed + rep
             rep_returns, rep_timesteps = _run_single_repetition(
-                method=method,
+                policy_based_method=method,
                 actor_hidden_nn=actor_hidden_nn,
                 critic_hidden_nn=critic_hidden_nn,
                 actor_lr=actor_lr,
@@ -844,7 +844,7 @@ def average_over_repetitions(
 
 
 def _run_single_repetition(
-    method,
+    policy_based_method,
     actor_hidden_nn,
     critic_hidden_nn=np.array([64, 64]),
     actor_lr=0.001,
@@ -869,7 +869,7 @@ def _run_single_repetition(
 
     torch.manual_seed(run_seed)
 
-    if method == "REINFORCE":
+    if policy_based_method == "REINFORCE":
         from REINFORCE import REINFORCE_Agent, run_reinforce
 
         agent = REINFORCE_Agent(
@@ -892,7 +892,7 @@ def _run_single_repetition(
             progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
             shared_step_counter=shared_step_counter,
         )
-    elif method == "ac":
+    elif policy_based_method == "ac":
         from AC import AC_Agent, run_ac
 
         agent = AC_Agent(
@@ -916,7 +916,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
         )
-    elif method == "a2c":
+    elif policy_based_method == "a2c":
         from A2C import A2C_Agent, run_a2c
 
         agent = A2C_Agent(
@@ -945,6 +945,6 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
         )
     else:
-        raise ValueError(f"Unknown method: {method}")
+        raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
     return rep_returns, rep_timesteps
