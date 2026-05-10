@@ -86,7 +86,7 @@ def format_duration_uncertainty_preview(
     determining whether to show the "+ unc" in the preview.
     """
     duration_rows = np.asarray(env.duration_matrix, dtype=object)
-    uncertainty_rows = np.asarray(env.effective_noise_matrix, dtype=float)
+    uncertainty_rows = np.asarray(env.expected_stochastic_duration_matrix, dtype=float)
 
     n = duration_rows.shape[0]
     values = []

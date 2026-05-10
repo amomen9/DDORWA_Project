@@ -1,13 +1,3 @@
-"""
-TSP_train_A2C.py - A2C training loop for TSP.
-
-Mirrors CartPole_PolicyBased/A2C.py: a step-based training loop
-(`run_TSP_a2c`) that drives the DP_Table-backed TSPEnvironment until every
-city has been visited, plus a `run_parallel` helper wrapping
-``average_over_repetitions`` for parallel reps with progress reporting,
-Excel/.npy persistence, and total-cost-vs-timesteps plotting.
-"""
-
 import math
 import os
 import time
@@ -34,8 +24,10 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
     not the last sampled training episode return (which can be much noisier
     and can bias algorithm comparisons).
     """
-
     env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
+    print("\n", env.duration_matrix[0], "\n")
+    print(env.expected_stochastic_duration_matrix[0] - env.duration_matrix[0], "\n")
+    print(env.effective_noise_matrix[0], "\n")
     if truncation_step is None:
         truncation_step = int(env.n + 1)
 
@@ -127,115 +119,3 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
     return eval_returns[:eval_write_idx], eval_timesteps[:eval_write_idx]
 
 
-def run_parallel(workers=5, n_timesteps=200000, eval_interval=250,
-                 actor_hidden_nn=(16, 16), critic_hidden_nn=(64, 64),
-                 actor_lr=0.0001, critic_lr=0.01, gamma=0.99, TN_step=10,
-                 tsp_matrix=None, base_seed=42, path="TSP_A2C_run.npy"):
-    """Run multiple TSP A2C repetitions in parallel and persist results.
-
-    Mirrors CartPole_PolicyBased/A2C.best_A2C: dispatches to
-    ``average_over_repetitions(method="a2c", ...)``, saves the raw runs to
-    .npy and a learning curve to .xlsx.
-    """
-    from functions import average_over_repetitions
-
-    os.makedirs("Data", exist_ok=True)
-    start_time = time.time()
-
-    learning_curve, learning_curve_std, timesteps, raw_returns = average_over_repetitions(
-        method="a2c",
-        n_repetitions=workers,
-        n_timesteps=n_timesteps,
-        eval_interval=eval_interval,
-        max_episode_length=int((len(tsp_matrix) + 1) if tsp_matrix is not None else 10),
-        actor_lr=actor_lr,
-        critic_lr=critic_lr,
-        gamma=gamma,
-        actor_hidden_nn=np.asarray(actor_hidden_nn, dtype=np.int32),
-        critic_hidden_nn=np.asarray(critic_hidden_nn, dtype=np.int32),
-        base_seed=base_seed,
-        return_raw=True,
-        tsp_matrix=tsp_matrix,
-        TN_step=TN_step,
-    )
-
-    np.save(os.path.join("Data", path), np.array([timesteps, raw_returns], dtype=object))
-
-    save_results_to_excel(
-        excel_path=os.path.join("Data", os.path.splitext(path)[0] + ".xlsx"),
-        algo_name="A2C",
-        timesteps=timesteps,
-        learning_curve=learning_curve,
-        learning_curve_std=learning_curve_std,
-        hyperparams={
-            "n_repetitions": workers,
-            "n_timesteps": n_timesteps,
-            "eval_interval": eval_interval,
-            "actor_lr": actor_lr,
-            "critic_lr": critic_lr,
-            "gamma": gamma,
-            "actor_hidden_nn": list(actor_hidden_nn),
-            "critic_hidden_nn": list(critic_hidden_nn),
-            "TN_step": TN_step,
-        },
-    )
-
-    with open(os.path.join("Data", "timing_log.txt"), "a") as f:
-        f.write(f"Creating {path} took {(time.time() - start_time):.5g} seconds\n")
-
-    return learning_curve, learning_curve_std, timesteps
-
-
-def save_results_to_excel(excel_path, algo_name, timesteps,
-                          learning_curve, learning_curve_std, hyperparams):
-    """Write a learning curve + hyperparameters to an .xlsx file."""
-    from openpyxl import Workbook
-
-    wb = Workbook()
-    sheet = wb.active
-    sheet.title = "curve"
-    sheet.append(["timestep", "mean_return", "std_return"])
-    for t, m, s in zip(timesteps, learning_curve, learning_curve_std):
-        sheet.append([int(t), float(m), float(s)])
-
-    hp_sheet = wb.create_sheet("hyperparams")
-    hp_sheet.append(["param", "value"])
-    hp_sheet.append(["algorithm", algo_name])
-    for k, v in hyperparams.items():
-        hp_sheet.append([k, str(v)])
-
-    os.makedirs(os.path.dirname(excel_path) or ".", exist_ok=True)
-    wb.save(excel_path)
-
-
-def load_results_from_excel(excel_path):
-    """Read back a curve previously saved via :func:`save_results_to_excel`."""
-    from openpyxl import load_workbook
-
-    wb = load_workbook(excel_path)
-    sheet = wb["curve"]
-    rows = list(sheet.iter_rows(min_row=2, values_only=True))
-    timesteps = np.asarray([r[0] for r in rows], dtype=np.int32)
-    mean = np.asarray([r[1] for r in rows], dtype=np.float32)
-    std = np.asarray([r[2] for r in rows], dtype=np.float32)
-    return timesteps, mean, std
-
-
-def plot_cost_curve(timesteps, learning_curve, learning_curve_std=None,
-                    label="A2C", title="A2C - total cost / timesteps",
-                    save_path=None, n_repetitions=1):
-    """Plot total cost (= -return) vs. env timesteps."""
-    from Helper import LearningCurvePlot
-
-    plot = LearningCurvePlot(title=title)
-    plot.ax.set_ylabel("Total cost")
-    cost = -np.asarray(learning_curve, dtype=np.float32)
-    plot.add_curve(timesteps, cost, label=label)
-    if learning_curve_std is not None:
-        plot.add_shaded_ci(
-            timesteps, cost, np.asarray(learning_curve_std, dtype=np.float32),
-            n=max(1, int(n_repetitions)), alpha=0.32, fill_opacity=0.2,
-        )
-    if save_path is not None:
-        plot.save(save_path)
-    return plot

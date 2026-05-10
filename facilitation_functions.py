@@ -834,7 +834,7 @@ def _run_dqn_one_rep(trial_common: dict[str, Any], run_seed: int, rep_index: int
     )
 
 
-def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_interval,
+def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eval_interval,
                           max_episode_length, base_seed,
                           setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None],
                           tsp_matrix=None):
@@ -881,6 +881,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                     else:
                         future = executor.submit(
                             _run_single_repetition,
+                            env=env,
                             policy_based_method=method,
                             actor_hidden_nn=kw["actor_hidden_nn"],
                             critic_hidden_nn=kw.get("critic_hidden_nn", np.array([64, 64])),

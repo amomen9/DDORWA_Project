@@ -93,6 +93,14 @@ class StochasticTSPEnvironment:
             )
         else:
             self.duration_matrix = np.asarray(duration_matrix, dtype=float)
+            
+        if (
+            self.duration_matrix.ndim != 2
+            or self.duration_matrix.shape[0] == 0
+            or self.duration_matrix.shape[0] != self.duration_matrix.shape[1]
+        ):
+            raise ValueError("duration_matrix must be a non-empty square 2D array (NxN).")
+        
         self.n = int(self.duration_matrix.shape[0])
         self.n_cities = self.n
 
@@ -120,6 +128,11 @@ class StochasticTSPEnvironment:
         self.current_subset: frozenset[int] | None = None
 
         self._construct_model()
+
+        # Many call sites expect stochastic_duration_matrix to be ready.
+        # If noise was not initialized, sample it once here.
+        if self.stochastic_duration_matrix is None:
+            self.reseed_noise(self.seed)
 
     # for backward compatibility with old call sites that passed the duration matrix as the first positional argument
     @classmethod

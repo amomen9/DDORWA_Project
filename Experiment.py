@@ -12,7 +12,8 @@ import sys
 import time
 import tracemalloc
 import numpy as np
-
+from functions import run_selected_experiments
+    
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
 if _reconfigure is not None:
     _reconfigure(encoding="utf-8")
@@ -70,16 +71,17 @@ def print_uncertainty_comparison(label, result):
     print(f"  Var table shape : {avg['dp_table_var'].shape}")
 
 
-def Test_TSP_DP():
-
-    unc_mat4 = [
-        [0, 9.1, 1.8, 8.0],
-        [2.7, 0, 8.4, 4.3],
-        [9.0, 1.7, 0, 2.2],
-        [7.4, 6.2, 4.0, 0],
+def Test_TSP():
+    """DP/ REINFORCE / AC / A2C training on some TSP matrices from
+    ``Test_TSP``.
+    """
+    d_lecture = [
+        [0, 10, 12, 19, 8],
+        [10, 0, 5, 7, 11],
+        [12, 5, 0, 9, 7],
+        [19, 7, 9, 0, 3],
+        [8, 11, 7, 3, 0],
     ]
-
-
     unc_mat5 = [
         [0, 2.0, 4.6, 9.0, 2.7],
         [3.1, 0, 6.0, 1.3, 6.0],
@@ -87,32 +89,9 @@ def Test_TSP_DP():
         [9.0, 6.4, 2.1, 0, 4.3],
         [5.1, 3.0, 1.8, 8.4, 0],
     ]
-
-    #unc_routes4 = [(1, 2), (1, 3)]
-    #unc_routes5 = [(1, 2), (1, 3)]
-    #unc_routes4 = [(1, 2), (1, 3)]
-    unc_routes5 = [(i, j) for i in range(1, 6) for j in range(1, 6) if i != j]
-
-
-    # ---- 1. Assignment example (4 cities) ----------------------------
     
-    d_example = [
-        [0, 8.0, 13, 16.0],
-        [8.0, 0, 4.0, 7.0 ],
-        [13, 4.0, 0,  8.0 ],
-        [16.0, 7.0, 8.0,0 ],
-    ]
-    
-    # result = run_DP_experiment(
-    #     d_example,
-    #     "Example (4 cities)",
-    #     method="bottom_up",
-    #     potential_uncertainty_matrix=unc_mat4,
-    #     uncertain_routes=None,
-    #     n_repetitions=10,
-    # )
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 40
+    n_cities = 6
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -135,15 +114,7 @@ def Test_TSP_DP():
         print("stochastic_duration_matrix:\n", env.stochastic_duration_matrix, "\n\n")
     print("expected_stochastic_duration_matrix:\n", env.expected_stochastic_duration_matrix, "\n\n")
     # max_uncertainty = np.max(env.stochastic_duration_matrix)
-    # potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
-    #     duration_matrix=duration_mat,
-    #     min_uncertainty=0.0,
-    #     max_uncertainty=max_uncertainty,
-    #     uncertainty_scale=0.3,
-    #     uncertainty_symmetric=True,
-    #     seed=42,
-    # )
-    print(f"Effective noise matrix for policy-based training:\n\n{env.effective_noise_matrix}\n")
+    print(f"Effective noise matrix for policy-based training:\n{env.effective_noise_matrix}\n")
 
     result = None
     result = run_single_DP_experiment(
@@ -154,73 +125,10 @@ def Test_TSP_DP():
         seed=None
     )
     
-    # ---- 2. Lecture example (5 cities, Ref: slide 17) -----------------
-    # d_lecture = [
-    #     [0, 10, 12, 19, 8],
-    #     [10, 0, 5, 7, 11],
-    #     [12, 5, 0, 9, 7],
-    #     [19, 7, 9, 0, 3],
-    #     [8, 11, 7, 3, 0],
-    # ]
-    # print("OK", result["deterministic"]["cost"], result["average"]["cost"])
-    # print_uncertainty_comparison("Example (5 cities)", result)
-
-    # ---- 3. Same instances with top-down (Ref: slides 19-21) ----------
-    # result = run_single_DP_experiment(
-    #     d_example,
-    #     "Assignment Example — Top-down",
-    #     method="top_down",
-    #     potential_uncertainty_matrix=unc_mat4,
-    #     uncertain_routes=unc_routes4,
-    # )
-    # print_uncertainty_comparison("Assignment Example — Top-down", result)
-
-    # result = run_single_DP_experiment(
-    #     d_lecture,
-    #     "Example — Top-down - 5 cities",
-    #     method="top_down",
-    #     potential_uncertainty_matrix=unc_mat5,
-    #     uncertain_routes=unc_routes5,
-    # )
-    # print_uncertainty_comparison("Example — Top-down - 5 cities", result)
-
-    
-
-    # ---- 4. Scaling experiments (random symmetric instances) ----------
-    #sizes = [6, 8, 10, 12]#, 15, 20, 25]  # 26 is likely too large for 64GB RAM, but we can try up to 25
-    #results_bu = run_scaling_experiments(sizes, method="bottom_up", seed=42)
-    #print_summary_table(results_bu)
-
-    # # ---- 5. Top-down scaling (comparison idea, Ref: slide 18) ----------
-    # sizes_td = [n for n, _, _, _, _, s in results_bu if s == "OK"]
-    # results_td = run_scaling_experiments(sizes_td, method="top_down", seed=42)
-    # print_summary_table(results_td)
-
-    """REINFORCE / AC / A2C training on the 5x5 lecture TSP matrix from
-    ``Test_TSP_DP``. The hyperparameter and global-config dicts mirror
-    ``CartPole_PolicyBased/Experiment.py`` exactly; only the env (a fixed
-    5x5 TSP instance) and ``max_episode_length`` (n+1 for TSP termination
-    once all cities are visited) differ.
-    """
-    from functions import run_selected_experiments
-
-    ## ---- 5x5 lecture matrix (same instance as Test_TSP_DP) ------------
-    #duration_mat = [
-    #    [0, 10, 12, 19, 8],
-    #    [10, 0, 5, 7, 11],
-    #    [12, 5, 0, 9, 7],
-    #    [19, 7, 9, 0, 3],
-    #    [8, 11, 7, 3, 0],
-    #]
-
-    ## duration_mat = [[x * 10 for x in row] for row in duration_mat]
-    ## duration_mat = TSPEnvironment.random_instance(
-    ##     n=20, min_durn=2, max_durn=50, symmetric=True, seed=None).duration_matrix
-    ## print(duration_mat)
 
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 6,                 # Default: 5
+        "n_repetitions": 16,                 # Default: 5
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
@@ -233,11 +141,11 @@ def Test_TSP_DP():
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
         "Environment": env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 40000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 200000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
-        # TSP-specific: fixed duration matrix used by every repetition's env
+        # Algorithm selection
         "baseline_model": "A2C"          # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.   
     }
     ################[ End Global Parameters ]################
@@ -384,16 +292,6 @@ def Test_TSP_DP():
     )
 
 if __name__ == "__main__":
-    # Default to policy-based training to avoid invoking DP scaling
-    # (and dp_memory_estimation) when the goal is AC/A2C/DQN/REINFORCE.
-    # Usage: python Experiment.py dp
-    # mode = sys.argv[1].lower() if len(sys.argv) > 1 else "policy"
-    # print(f"Running in mode: {mode}")
-    # print(sys.argv)
-    Test_TSP_DP()
+    Test_TSP()
 
     
-    #if mode in {"dp", "held-karp", "classic_dp"}:
-    #    Test_TSP_DP()
-    #else:
-    #    Test_TSP_Policy_Based()

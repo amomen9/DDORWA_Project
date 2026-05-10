@@ -117,24 +117,6 @@ class TSPAgentPlot:
             action = action.item()
         return int(action)
 
-    def test_one_episode(self, env, policy=None): # Test one episode of the environment with the given policy, and return the animation and number of steps.
-        if policy is None:
-            policy = globals().get("test_policy")
-        if isinstance(policy, str):
-            policy = getattr(self, policy, None) or globals().get(policy)
-        if not callable(policy):
-            raise TypeError("policy must be a callable or the name of a callable method")
-
-        frames = []
-        obs = env.obs
-        while True:
-            frames.append(env.render())
-            action = self._resolve_action(policy, obs)
-            obs, reward, done, truncated, info = env.step(action)
-            if done or truncated:
-                break
-        env.close()
-        return self.plot_animation(frames), len(frames)
 
 
 # End Class TSPAgentPlot ##############################################################
@@ -244,9 +226,10 @@ def run_selected_experiments(
 
     if env is None:
         print("Env is None")
-        env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
+        raise ValueError("Environment must be provided either as a parameter or via global_config['env'] and cannot be None.")
+    
+    
     assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
-    tsp_matrix = np.asarray(env.stochastic_duration_matrix, dtype=float)
 
     plot_as_cost = optimal_plot_value is not None
 
@@ -494,6 +477,7 @@ def run_selected_experiments(
             print(f"Setting {global_idx + 1}/{len(all_setting_jobs)}: {job['curve_label']}")
         print()
         _run_pending_parallel(
+            env=env,
             pending_settings=pending_settings,
             n_repetitions=n_repetitions,
             n_timesteps=n_timesteps,
@@ -501,7 +485,6 @@ def run_selected_experiments(
             max_episode_length=max_episode_length,
             base_seed=base_seed,
             setting_results=setting_results,
-            tsp_matrix=tsp_matrix,
         )
 
     # ── Pass 3: save newly computed results per algo to excel files, algo_upper: algorithm name uppercased ──
@@ -947,7 +930,6 @@ def average_over_repetitions(
     base_seed=42,
     plot_smoothing_window=None,
     return_raw=False,
-    tsp_matrix=None,
     TN_step=10,
 ):
     """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
@@ -973,6 +955,7 @@ def average_over_repetitions(
                     run_seed = base_seed + rep
                     future = executor.submit(
                         _run_single_repetition,
+                        env=env,
                         policy_based_method=method,
                         actor_hidden_nn=actor_hidden_nn,
                         critic_hidden_nn=critic_hidden_nn,
@@ -987,7 +970,6 @@ def average_over_repetitions(
                         n_repetitions=n_repetitions,
                         enable_progress_bar=False,
                         shared_step_counter=step_counters[rep],
-                        tsp_matrix=tsp_matrix,
                         TN_step=TN_step,
                     )
                     future_to_rep[future] = rep
@@ -1034,6 +1016,7 @@ def average_over_repetitions(
         for rep in range(n_repetitions):
             run_seed = base_seed + rep
             rep_returns, rep_timesteps = _run_single_repetition(
+                env=env,
                 policy_based_method=method,
                 actor_hidden_nn=actor_hidden_nn,
                 critic_hidden_nn=critic_hidden_nn,
@@ -1047,7 +1030,6 @@ def average_over_repetitions(
                 rep_index=rep,
                 n_repetitions=n_repetitions,
                 enable_progress_bar=True,
-                tsp_matrix=tsp_matrix,
                 TN_step=TN_step,
             )
             returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
@@ -1079,6 +1061,7 @@ def average_over_repetitions(
 
 
 def _run_single_repetition(
+    env,
     policy_based_method,
     actor_hidden_nn,
     critic_hidden_nn=np.array([64, 64]),
@@ -1096,39 +1079,36 @@ def _run_single_repetition(
     n_agent_state_elements=4,   # not currently used - all TSP agents use the same state representation, but this is here for future flexibility if we want to experiment with different state representations that may require more/less input features to the policy network
     n_actions=2,
     TN_step=10,
-    tsp_matrix=None,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
 
     Dispatches to the new TSP-specific agents + step-based loops in
-    ``TSP_train_<algo>.py``. When ``tsp_matrix`` is provided, the env is
-    built from that fixed duration matrix; otherwise a random 4-city
-    instance is used.
+    ``TSP_train_<algo>.py``. When env is provided, the env is
+    cloned from that fixed environment; otherwise an error will be raised. The env is not modified in-place by the training functions, but is instead cloned internally for each repetition to ensure a consistent starting point across repetitions and algorithms.
     """
 
     import torch
     import Environment as environ
+    import copy
 
     torch.manual_seed(run_seed)
 
-    if tsp_matrix is not None:
-        env = environ.TSPEnvironment.from_matrix(np.asarray(tsp_matrix, dtype=float))
-    else:
-        env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
+    
 
+    
     if policy_based_method == "REINFORCE":
         from TSP_REINFORCE_Agent import TSP_REINFORCE_Agent
         from TSP_train_REINFORCE import run_TSP_reinforce
-
+        env_rep_REINFORCE = copy.deepcopy(env)
         agent = TSP_REINFORCE_Agent(
-            env,
+            env_rep_REINFORCE,
             actor_hidden_nn=actor_hidden_nn,
             actor_lr=actor_lr,
             gamma=gamma,
         )
         rep_returns, rep_timesteps = run_TSP_reinforce(
             agent,
-            env,
+            env_rep_REINFORCE,
             n_timesteps=n_timesteps,
             eval_interval=eval_interval,
             truncation_step=max_episode_length,
@@ -1141,8 +1121,9 @@ def _run_single_repetition(
         from TSP_AC_Agent import TSP_AC_Agent
         from TSP_train_AC import run_TSP_ac
 
+        env_rep_AC = copy.deepcopy(env)
         agent = TSP_AC_Agent(
-            env,
+            env_rep_AC,
             actor_hidden_nn=actor_hidden_nn,
             critic_hidden_nn=critic_hidden_nn,
             actor_lr=actor_lr,
@@ -1151,7 +1132,7 @@ def _run_single_repetition(
         )
         rep_returns, rep_timesteps = run_TSP_ac(
             agent,
-            env,
+            env_rep_AC,
             n_timesteps=n_timesteps,
             eval_interval=eval_interval,
             enable_progress_bar=enable_progress_bar,
@@ -1163,8 +1144,9 @@ def _run_single_repetition(
         from TSP_A2C_Agent import TSP_A2C_Agent
         from TSP_train_A2C import run_TSP_a2c
 
+        env_rep_A2C = copy.deepcopy(env)
         agent = TSP_A2C_Agent(
-            env,
+            env_rep_A2C,
             actor_hidden_nn=actor_hidden_nn,
             critic_hidden_nn=critic_hidden_nn,
             actor_lr=actor_lr,
@@ -1174,7 +1156,7 @@ def _run_single_repetition(
         )
         rep_returns, rep_timesteps = run_TSP_a2c(
             agent,
-            env,
+            env_rep_A2C,
             n_timesteps=n_timesteps,
             eval_interval=eval_interval,
             truncation_step=max_episode_length,
