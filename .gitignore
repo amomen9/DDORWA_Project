@@ -17,6 +17,8 @@ project_info__*
 
 tmp_*
 
+.sixth*
+
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
 
