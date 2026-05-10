@@ -351,7 +351,7 @@ def Test_TSP_DP():
 
     # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
     # ------------- Algorithm: DQN hyperparameters (optimal) ----
-    include_DQN_in_training = True
+    include_DQN_in_training = False
     dqn_config = {
         "gamma": 0.99,
         "learning_rate": [0.001],
