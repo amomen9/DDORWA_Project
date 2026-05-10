@@ -525,7 +525,14 @@ def run_single_DP_experiment(
     - average: uncertain solution (single run), kept under the old key name "average"
     """
     
-
+    if env.initialize_dp_table is None:
+        print("Memory not enough to initialize DP table. DP experiment skipped.")
+        return None
+    elif env.initialize_dp_table is False:
+        print("DP table initialization skipped by configuration. DP experiment skipped.")
+        return None
+    
+        
     n_cities = env.n_cities
 
     label = getattr(env, "label", None) or f"Example ({n_cities} cities)"
@@ -538,23 +545,7 @@ def run_single_DP_experiment(
     # deterministic + uncertain solves = 2 runs
     total_dp_runs = 2
     
-    # Memory controller:
-    if TSP_DP_Agent.maybe_warn_and_should_skip(n=n_cities, method=method, total_dp_runs=total_dp_runs):
-        return {
-            "deterministic": {
-                "cost": None,
-                "tours": [],
-                "elapsed": 0.0,
-                "dp_table": None,
-            },
-            "average": {
-                "cost": None,
-                "tours": [],
-                "dp_table_mean": np.array([]),
-                "dp_table_var": np.array([]),
-                "repetitions": [],
-            },
-        }
+
     print(f"\n{'=' * 80}")
     print("  TSP Dynamic Programming Solver")
     print(f"{'=' * 80}")
