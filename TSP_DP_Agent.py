@@ -15,11 +15,12 @@ _EPS = 1e-9  # tolerance for floating-point cost comparison
 class TSP_DP_Agent(TSP_Base_Agent):
     """Solves TSP exactly using the Held-Karp DP algorithm."""
 
-    def __init__(self, env, scenario_choice):
+    def __init__(self, env, scenario_choice="expected"):
         super().__init__(env)
         # The classic DP solver receives the *known* expected stochastic
         # matrix D + U * I * 0.5 (provided by the Environment), not the
         # random per-instance sample used by the training agents.
+
         if scenario_choice != "deterministic" and scenario_choice != "expected"  and scenario_choice != "noise":
             raise ValueError(f"Invalid scenario_choice: {scenario_choice}. Expected 'expected' or 'noise' or 'deterministic'.")
         
@@ -41,8 +42,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
                 raise ValueError(
                     "Environment must expose stochastic_duration_matrix for the noise DP solver."
                 )
-
-        
+    
     def solve(self, method="bottom_up", max_optimal_tours=1000):
         """Solve the TSP instance.
 
@@ -140,9 +140,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
         # Reconstruct all optimal tours via backtracking
         self.optimal_tours = []
         for last in last_cities:
-            for path in self._backtrack_bu(
-                dp, full, last, max_optimal_tours - len(self.optimal_tours)
-            ):
+            for path in self._backtrack_bu(dp, full, last, max_optimal_tours - len(self.optimal_tours)):
                 self.optimal_tours.append([0] + path + [0])
                 if len(self.optimal_tours) >= max_optimal_tours:
                     break
@@ -252,7 +250,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
     # Reporting
     # ------------------------------------------------------------------
 
-    def get_results_summary(self, max_equivalency_table_rows=20):
+    def get_results_summary(self, max_display=20):
         """Return a formatted summary of results."""
         if self.optimal_cost is None:
             return "No solution computed yet."
@@ -261,130 +259,13 @@ class TSP_DP_Agent(TSP_Base_Agent):
             f"Number of optimal tours found: {len(self.optimal_tours)}",
             "Optimal tour(s):"
         ]
-        display = min(len(self.optimal_tours), max_equivalency_table_rows)
+        display = min(len(self.optimal_tours), max_display)
         for i in range(display):
             lines.append(f"  {format_tour(self.optimal_tours[i])}")
-        if len(self.optimal_tours) > max_equivalency_table_rows:
-            lines.append(
-                f"  ... and {len(self.optimal_tours) - max_equivalency_table_rows} more"
-            )
+        if len(self.optimal_tours) > max_display:
+            lines.append(f"  ... and {len(self.optimal_tours) - max_display} more")
         return "\n".join(lines)
 
-    # ------------------------------------------------------------------
-    # Memory estimation
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def dp_memory_estimation(n, method="bottom_up"):
-        """Estimate the RAM needed for the Held-Karp DP tables.
-
-        Parameters
-        ----------
-        n : int
-            Number of cities.
-        method : str
-            ``"bottom_up"`` or ``"top_down"``.
-
-        Returns
-        -------
-        dict
-            ``{"bytes": int, "MB": float, "GB": float}``
-        """
-        if n <= 2:
-            total = 0
-        elif method == "bottom_up":
-            n_subset_count = 2**n
-            # Outer list: 56-byte header + 8 bytes per pointer
-            outer_list = 56 + n_subset_count * 8
-            # Each inner list: 56-byte header + n * 8-byte pointers
-            inner_lists = n_subset_count * (56 + n * 8)
-            # Unique float objects stored in valid (S, l) cells:
-            #   sum_{k=1}^{n-1} k * C(n-1, k) = (n-1) * 2^{n-2}
-            num_floats = (n - 1) * 2**(n - 2)
-            float_objects = num_floats * 28  # CPython float is 28 bytes
-            total = outer_list + inner_lists + float_objects
-        elif method == "top_down":
-            # Number of DP states:
-            #   i=0: 2^{n-1} subsets; i=j (j>=1): 2^{n-2} subsets each
-            #   total = 2^{n-1} + (n-1)*2^{n-2} = (n+1)*2^{n-2}
-            num_states = (n + 1) * 2**(n - 2)
-            # memo dict – key: (int,int) tuple ~72 B, value: float 28 B,
-            #              dict-entry overhead ~52 B
-            memo_per = 72 + 28 + 52
-            # choices dict – key: same tuple, value: small list ~64 B,
-            #                dict-entry overhead ~52 B
-            choices_per = 72 + 64 + 52
-            total = num_states * (memo_per + choices_per)
-        else:
-            raise ValueError(f"Unknown method: {method}")
-
-        return {
-            "bytes": total,
-            "MB": round(total / (1024**2), 2),
-            "GB": round(total / (1024**3), 4),
-        }
-
-    @staticmethod
-    def get_free_os_memory_bytes() -> int:
-        """Best-effort free available RAM in bytes.
-
-        Prefer psutil.virtual_memory().available when available.
-        Fallback to Windows GlobalMemoryStatusEx via ctypes.
-        """
-        try:
-            import psutil  # type: ignore
-
-            return int(psutil.virtual_memory().available)
-        except Exception:
-            pass
-
-        # Windows fallback
-        try:
-            import ctypes
-
-            class _MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong),
-                    ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            stat = _MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(stat)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
-            return int(stat.ullAvailPhys)
-        except Exception:
-            # Unknown free memory
-            return 0
-
-    @staticmethod
-    def should_skip_dp_due_to_memory(n: int, method: str, total_dp_runs: int) -> tuple[bool, int, int]:
-        """Return (skip, needed_bytes, free_bytes)."""
-        free_bytes = TSP_DP_Agent.get_free_os_memory_bytes()
-        per_run = TSP_DP_Agent.dp_memory_estimation(n, method=method).get("bytes", 0)
-        needed_bytes = int(per_run) * int(max(1, total_dp_runs))
-        skip = free_bytes > 0 and needed_bytes > free_bytes
-        return skip, needed_bytes, free_bytes
-
-    @staticmethod
-    def maybe_warn_and_should_skip(n: int, method: str, total_dp_runs: int) -> bool:
-        """|!!!Immutable!!!| If insufficient memory, print the requested warning and return True."""
-        skip, needed_bytes, free_bytes = TSP_DP_Agent.should_skip_dp_due_to_memory(
-            n=n, method=method, total_dp_runs=total_dp_runs
-        )
-        needed_GB=needed_bytes/(1024.0**3)
-        free_GB=free_bytes/(1024.0**3)
-        if skip:
-            print(
-                f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_GB:.2f}GB <-> Free OS memory: {free_GB:.2f}GB."
-            )
-        return skip
 
 
 if __name__ == "__main__":
