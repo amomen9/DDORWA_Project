@@ -263,7 +263,7 @@ def run_selected_experiments(
 
     start_time = time.perf_counter()
     start_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    print(f"Experiment started at: {start_human}\n")
+    print(f"Policy-based experiment started at: {start_human}\n")
     with open("output.log", "w", encoding="utf-8") as f:
         f.write(f"Start the process at: {start_human}\n")
     print(f"Included experiments: {', '.join(experiments)}\n")
