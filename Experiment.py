@@ -25,58 +25,6 @@ from TSP_solve_classic_DP import run_single_DP_experiment
 
 
 
-def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
-    """Run the solver on random instances of increasing size."""
-    results = []
-    for n in sizes:
-        # Memory controller: estimate total DP memory needs and skip DP solve if it exceeds free RAM.
-        # total_dp_runs=1 because scaling experiments run DP once per n.
-        if TSP_DP_Agent.maybe_warn_and_should_skip(n=n, method=method, total_dp_runs=1):
-            results.append((n, None, None, 0.0, 0, "MemoryNotEnough"))
-            break
-
-        env = TSPEnvironment.random_instance(n, seed=seed)
-        agent = TSP_DP_Agent(env)
-
-        print(f"\n{'=' * 65}")
-        print(f"  Random instance  n={n}  (seed={seed}, method={method})")
-        print(f"{'=' * 65}")
-
-        est = TSP_DP_Agent.dp_memory_estimation(n, method=method)
-        tracemalloc.start()
-        start = time.perf_counter()
-        try:
-            cost, tours = agent.solve(method=method, max_optimal_tours=50)
-            elapsed = time.perf_counter() - start
-            _, peak_bytes = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
-
-            print(f"Optimal cost : {cost}")
-            print(f"# optimal tours: {len(tours)}")
-            for t in tours[:5]:
-                print(f"  {format_tour(t)}")
-            if len(tours) > 5:
-                print(f"  ... and {len(tours) - 5} more")
-            print(f"Computing time: {elapsed:.6f} s")
-            print(f"Peak RAM (measured): {peak_bytes / 1024**2:.2f} MB  |  estimated: {est['MB']:.2f} MB")
-            results.append((n, cost, len(tours), elapsed, peak_bytes, "OK"))
-
-        except MemoryError:
-            elapsed = time.perf_counter() - start
-            _, peak_bytes = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
-            print(f"  MemoryError after {elapsed:.2f} s  (peak RAM: {peak_bytes / 1024**2:.2f} MB)")
-            results.append((n, None, None, elapsed, peak_bytes, "MemoryError"))
-            break
-        except KeyboardInterrupt:
-            elapsed = time.perf_counter() - start
-            _, peak_bytes = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
-            print(f"  Interrupted after {elapsed:.2f} s  (peak RAM: {peak_bytes / 1024**2:.2f} MB)")
-            results.append((n, None, None, elapsed, peak_bytes, "Interrupted"))
-            break
-
-    return results
 
 
 def print_summary_table(results):
@@ -94,7 +42,7 @@ def print_summary_table(results):
 
 
 def print_uncertainty_comparison(label, result):
-    """Print deterministic and averaged uncertain DP results side by side."""
+    """Print deterministic and uncertain DP results side by side."""
     det = result["deterministic"]
     avg = result["average"]
 
@@ -164,7 +112,7 @@ def Test_TSP_DP():
     #     n_repetitions=10,
     # )
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 5
+    n_cities = 40
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -173,16 +121,18 @@ def Test_TSP_DP():
             uncertain_routes=[(1, 2),(1, 3),(1, 4)],
             uncertainty_scale=0.3,
             uncertainty_symmetric=True,
-            initialize_model=True,
+            initialize_dp_table=True, # "noise_matrix" to initialize the model with a noise matrix, "dp-table" to initialize with a DP table, or None/False to skip model initialization.
+            initialize_noise=False,
             seed=None,                     
         )                 
     
     #duration_mat = TSPEnvironment.random_instance(
     #    n=5, min_durn=10, max_durn=30, symmetric=True, seed=42).duration_matrix
-    print("TSP duration matrix for policy-based training:\n")
+    print("\nTSP duration matrix for policy-based training:\n", env.duration_matrix, "\n\n")
     print("duration_matrix:\n", env.duration_matrix, "\n\n")
     print("potential_uncertainty_matrix:\n", env.potential_uncertainty_matrix,"\n\n")
-    print("stochastic_duration_matrix:\n", env.stochastic_duration_matrix, "\n\n")
+    if env.stochastic_duration_matrix is not None:
+        print("stochastic_duration_matrix:\n", env.stochastic_duration_matrix, "\n\n")
     print("expected_stochastic_duration_matrix:\n", env.expected_stochastic_duration_matrix, "\n\n")
     # max_uncertainty = np.max(env.stochastic_duration_matrix)
     # potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
@@ -196,14 +146,13 @@ def Test_TSP_DP():
     print(f"Effective noise matrix for policy-based training:\n\n{env.effective_noise_matrix}\n")
 
     result = None
-    if env.initialize_model:
-        result = run_single_DP_experiment(
-            env=env,
-            method="bottom_up",
-            max_optimal_tours=50,
-            max_equivalency_table_rows=100,
-            seed=None
-        )
+    result = run_single_DP_experiment(
+        env=env,
+        method="bottom_up",
+        max_optimal_tours=50,
+        max_equivalency_table_rows=100,
+        seed=None
+    )
     
     # ---- 2. Lecture example (5 cities, Ref: slide 17) -----------------
     # d_lecture = [
