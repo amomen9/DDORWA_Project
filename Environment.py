@@ -9,6 +9,7 @@ from mylibrary import (
     generate_dynamic_noise_matrix,
     generate_random_potential_uncertainty_matrix,
     tour_cost,
+    should_skip_dp_due_to_memory
 )
 
 
@@ -19,33 +20,33 @@ class StochasticTSPEnvironment:
     --------------------------------
     duration_matrix (D)
         Deterministic base duration. Provided by the user, or randomly
-        generated via ``generate_random_duration_matrix`` when omitted.
+        generated via 'generate_random_duration_matrix' when omitted.
 
     potential_uncertainty_matrix (U)
         Per-edge upper bound for the uniform noise distribution. Provided by
         the user, or randomly generated via
-        ``generate_random_potential_uncertainty_matrix`` when omitted.
+        'generate_random_potential_uncertainty_matrix' when omitted.
 
     noise_matrix (N)
         Sampled once per environment instance via
-        ``generate_dynamic_noise_matrix(U)``; each entry ``N[i,j]`` is drawn
-        i.i.d. from ``Uniform(0, U[i,j])``.
+        'generate_dynamic_noise_matrix(U)'; each entry 'N[i,j]' is drawn
+        i.i.d. from 'Uniform(0, U[i,j])'.
 
     uncertainty_inclusion_matrix (I)
-        Built from ``uncertain_routes``: ``I[i,j] = 1.0`` for edges listed
-        as uncertain (1-indexed), ``0.0`` otherwise. Defaults to the all-ones
-        matrix when ``uncertain_routes`` is ``None`` (every edge uncertain).
+        Built from 'uncertain_routes': 'I[i,j] = 1.0' for edges listed
+        as uncertain (1-indexed), '0.0' otherwise. Defaults to the all-ones
+        matrix when 'uncertain_routes' is 'None' (every edge uncertain).
 
     stochastic_duration_matrix
-        ``D + N * I`` (element-wise). Used by the training approaches
+        'D + N * I' (element-wise). Used by the training approaches
         (REINFORCE, AC, A2C, DQN). The agent never reads this matrix
         directly; it observes one entry at a time as the reward returned by
-        ``step()``. Sampled noise is unknown to the agent but constant for
+        'step()'. Sampled noise is unknown to the agent but constant for
         the lifetime of the environment instance.
 
     expected_stochastic_duration_matrix
-        ``D + U * I * 0.5`` (element-wise). Since ``N[i,j] ~ Uniform(0,
-        U[i,j])`` has expectation ``U[i,j]/2``, this is the *known*
+        'D + U * I * 0.5' (element-wise). Since 'N[i,j] ~ Uniform(0,
+        U[i,j])' has expectation 'U[i,j]/2', this is the *known*
         deterministic matrix handed to the classic DP solver.
     """
 
@@ -56,32 +57,33 @@ class StochasticTSPEnvironment:
         potential_uncertainty_matrix=None,
         uncertain_routes=None,
         uncertainty_scale=0.3,
-        uncertainty_symmetric=False,
-        initialize_model=False,
+        uncertainty_symmetric = False,
+        initialize_dp_table = False,
+        initialize_noise = False,
         seed=None,
     ):
         # Backward-compatible argument handling: many call sites pass the
-        # duration matrix as the first positional argument (``cls(matrix)``).
-        # In that case, the matrix arrives in `n_cities`; detect that and
-        # reinterpret it as `duration_matrix`.
-        if duration_matrix is None and n_cities is not None:
-            arr = np.asarray(n_cities, dtype=float)
-            if arr.ndim == 2:
-                duration_matrix = arr
-                n_cities = None
-            elif arr.ndim == 0:
-                # numpy scalar: allow it to act like an integer city count
-                n_cities = int(arr)
-                duration_matrix = None
+        # duration matrix as the first positional argument ('cls(matrix)').
+        if (
+            duration_matrix is None
+            and n_cities is not None
+            and isinstance(n_cities, (list, np.ndarray))
+        ):
+            duration_matrix = n_cities
+            n_cities = None
 
         self.potential_uncertainty_matrix = potential_uncertainty_matrix
         self.uncertainty_scale = uncertainty_scale
         self.uncertainty_symmetric = uncertainty_symmetric
-        self.initialize_model = initialize_model
+        self.initialize_dp_table = initialize_dp_table
+        self.initialize_noise = initialize_noise
+        self.stochastic_duration_matrix = None
+        self.effective_noise_matrix = None
         self.seed = seed
-
+        
+        
         # Resolve duration_matrix: use the one provided, or generate one
-        # randomly when only ``n_cities`` was given.
+        # randomly when only 'n_cities' was given.
         if duration_matrix is None:
             if n_cities is None:
                 raise ValueError("Either n_cities or duration_matrix must be provided.")
@@ -91,10 +93,14 @@ class StochasticTSPEnvironment:
             )
         else:
             self.duration_matrix = np.asarray(duration_matrix, dtype=float)
-
         self.n = int(self.duration_matrix.shape[0])
         self.n_cities = self.n
 
+
+        if initialize_dp_table not in {True, False}:
+            raise ValueError("initialize_dp_table must be either True or False.")
+        if initialize_noise not in {True, False}:
+            raise ValueError("initialize_noise must be either True or False.")
         # Validate uncertain_routes (city ids are 1-indexed and must lie in 1..n).
         if uncertain_routes is not None:
             if not isinstance(uncertain_routes, list):
@@ -107,31 +113,21 @@ class StochasticTSPEnvironment:
                     raise TypeError("Each uncertain route must contain integer city indices.")
         self.uncertain_routes = uncertain_routes
 
-        # State-encoding DP_Table (only built when ``initialize_model=True``).
-        # Used to populate the ``current_state`` slot of the observation.
+        # State-encoding DP_Table (only built when 'initialize_model=True').
+        # Used to populate the 'current_state' slot of the observation.
         self.DP_Table: np.ndarray | None = None
         self.subset_row_by_city: dict[int, dict[tuple[int, ...], int]] | None = None
         self.current_subset: frozenset[int] | None = None
 
         self._construct_model()
 
+    # for backward compatibility with old call sites that passed the duration matrix as the first positional argument
     @classmethod
     def from_matrix(cls, matrix):
-        """Create a TSP environment from an explicit duration matrix.
+        """Create a TSP environment from an explicit duration matrix."""
+        return cls(matrix)
 
-        Important: this method treats the provided matrix as the *complete*
-        edge-cost matrix already used for rewards. Therefore it disables any
-        additional uncertainty/noise generation by setting the potential
-        uncertainty to all zeros.
-        """
-        m = np.asarray(matrix, dtype=float)
-        zeros = np.zeros_like(m, dtype=float)
-        return cls(
-            duration_matrix=m,
-            potential_uncertainty_matrix=zeros,
-            uncertainty_scale=0.0,
-        )
-
+    
     @classmethod
     def random_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
         """Create a random TSP instance with a random duration matrix."""
@@ -139,7 +135,7 @@ class StochasticTSPEnvironment:
         return cls(matrix)
 
     # ------------------------------------------------------------------
-    # DP_Table state-encoding helpers (used only when initialize_model=True)
+    # DP_Table state-encoding helpers (used only when initialize_dp_table=True)
     # ------------------------------------------------------------------
 
     def _state_to_location(self, state):
@@ -161,7 +157,7 @@ class StochasticTSPEnvironment:
             subsets.extend([tuple(combo) for combo in itertools.combinations(other_cities, size)])
         return subsets
 
-    def _construct_state_table(self):
+    def construct_state_table(self):
         self.DP_Table = np.empty((2 ** (self.n - 2), self.n - 1), dtype=object)
         self.subset_row_by_city = {}
         for current_city in range(1, self.n):
@@ -182,6 +178,7 @@ class StochasticTSPEnvironment:
         self.goal_location = 0
         self.reward_per_step = 0.0
 
+        
         # Inclusion matrix from uncertain_routes (default = all 1.0).
         if self.uncertain_routes:
             self.uncertainty_inclusion_matrix = np.zeros((self.n, self.n), dtype=float)
@@ -212,59 +209,31 @@ class StochasticTSPEnvironment:
         if self.potential_uncertainty_matrix.shape != self.duration_matrix.shape:
             raise ValueError("Duration and potential uncertainty matrices must have the same dimensions.")
 
-        # Sample the noise once per env. noise[i,j] ~ Uniform(0, potential[i,j]).
-        potential_max = (
-            float(np.max(self.potential_uncertainty_matrix))
-            if self.potential_uncertainty_matrix.size
-            else 0.0
-        )
-        self.noise_matrix = generate_dynamic_noise_matrix(
-            potential_uncertainty_matrix=self.potential_uncertainty_matrix,
-            min_uncertainty=0.0,
-            max_uncertainty=potential_max,
-            uncertainty_symmetric=self.uncertainty_symmetric,
-            seed=self.seed,
-        )
-
-        # Effective noise: only edges in `uncertainty_inclusion_matrix` contribute.
-        # Shape matches `duration_matrix`.
-        self.effective_noise_matrix = self.noise_matrix * self.uncertainty_inclusion_matrix
-
-        # Training-side matrix: agents observe entries one-at-a-time via step().
-        self.stochastic_duration_matrix = self.duration_matrix + self.effective_noise_matrix
-
         # DP-side matrix: noise[i,j] ~ Uniform(0, U[i,j]) ⇒ E[noise] = U/2.
         self.expected_stochastic_duration_matrix = (
             self.duration_matrix
             + self.potential_uncertainty_matrix * self.uncertainty_inclusion_matrix * 0.5
         )
 
-
-        if self.initialize_model:
-            from TSP_DP_Agent import TSP_DP_Agent
-
-            n_cities = self.n
-            estimation = TSP_DP_Agent.dp_memory_estimation(n_cities)
-            required_bytes = int(estimation.get("bytes", 0))
-            free_bytes = int(TSP_DP_Agent.get_free_os_memory_bytes())
-
-            if free_bytes <= 0 or required_bytes > free_bytes:
-                required_gb = float(estimation.get("GB", required_bytes / (1024.0**3)))
-                free_gb = free_bytes / (1024.0**3)
+        if self.initialize_dp_table:
+            skip, needed_GB, free_GB = self.memory_requirements_eval(n=self.n, total_dp_runs=1)
+            if skip:
                 print(
-                    f"\nWarning!!! There is not enough space on the host RAM to create the states table for {n_cities}.\n"
-                    f"Required memory:{required_gb:.2f}GB vs available memory:{free_gb:.2f}GB.\n"
-                    f"Classic DP solution will be skipped.\n"
+                    f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_GB:.2f}GB <-> Free OS memory: {free_GB:.2f}GB."
                 )
-                self.initialize_model = False
+                self.initialize_dp_table = None
             else:
-                self._construct_state_table()
-
+                self.construct_state_table()
+        
+        if self.initialize_noise:
+            self.reseed_noise(self.seed)
+            
+    
     # ------------------------------------------------------------------
     # Reseed Noise Matrix
     # ------------------------------------------------------------------
     def reseed_noise(self, new_seed = None):
-        """Resample the noise matrix with a new seed, keeping the same potential uncertainty."""
+        """|Immutable| Resample the noise matrix with a new seed, keeping the same potential uncertainty."""
         self.seed = new_seed
         self.noise_matrix = generate_dynamic_noise_matrix(
             potential_uncertainty_matrix=self.potential_uncertainty_matrix,
@@ -275,7 +244,8 @@ class StochasticTSPEnvironment:
         )
         self.effective_noise_matrix = self.noise_matrix * self.uncertainty_inclusion_matrix
         self.stochastic_duration_matrix = self.duration_matrix + self.effective_noise_matrix
-    
+    # ------------------------------------------------------------------
+
     # ------------------------------------------------------------------
     # Gym-like API
     # ------------------------------------------------------------------
@@ -284,7 +254,7 @@ class StochasticTSPEnvironment:
         """Build a 4D observation vector for the policy network."""
         max_city_index = max(1, self.n - 1)
         max_state_index = max(1, self.n_states - 1)
-        max_cost = float(max(1.0, np.max(self.stochastic_duration_matrix) * max(1, self.n)))
+        max_cost = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
         return np.array(
             [
                 float(self.current_location) / max_city_index,
@@ -312,7 +282,7 @@ class StochasticTSPEnvironment:
     def step(self, action):
         """Advance one step using a city-selection action.
 
-        The reward is ``-stochastic_duration_matrix[current_location, next_city]``,
+        The reward is '-stochastic_duration_matrix[current_location, next_city]',
         i.e. the actual (sampled-noise) cost of the chosen edge. The agent
         only ever observes this scalar; it does not see the matrix as a whole.
         """
@@ -409,12 +379,7 @@ class StochasticTSPEnvironment:
         canvas[56:64, :progress, 1] = 220
         canvas[56:64, :progress, 2] = 80
 
-        cost_cap = 1.0
-        if self.DP_Table is not None and self.subset_row_by_city is not None:
-            cost_cap = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
-        elif self.stochastic_duration_matrix is not None:
-            cost_cap = float(max(1.0, np.max(self.stochastic_duration_matrix) * max(1, self.n)))
-
+        cost_cap = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
         cost_ratio = min(1.0, self.current_cost / cost_cap)
         cost_width = int(round(cost_ratio * 64))
         canvas[48:54, :cost_width, 2] = 220
@@ -432,14 +397,14 @@ class StochasticTSPEnvironment:
           - self.DP_Table
           - self.subset_row_by_city
 
-        After calling this, `step()` will fall back to setting `current_state = 0`
+        After calling this, 'step()' will fall back to setting 'current_state = 0'
         (because the state table is unavailable), but the environment instance
         (duration/noise matrices etc.) remains usable.
 
         Notes
         -----
-        Any direct calls to internal helpers like `_state_to_location()` or
-        `_location_to_state()` will raise a ValueError after the table is
+        Any direct calls to internal helpers like '_state_to_location()' or
+        '_location_to_state()' will raise a ValueError after the table is
         destroyed.
         """
         self.DP_Table = None
@@ -452,11 +417,7 @@ class StochasticTSPEnvironment:
         gc.collect()
 
     def get_duration(self, i, j):
-        if self.DP_Table is not None and self.subset_row_by_city is not None:
-            return self.expected_stochastic_duration_matrix[i][j]
-        elif self.stochastic_duration_matrix is not None:
-            return self.stochastic_duration_matrix[i][j]
-        
+        return self.duration_matrix[i][j]
 
     def get_num_cities(self):
         return self.n
@@ -474,20 +435,29 @@ class StochasticTSPEnvironment:
         """Total cost of a tour on the stochastic matrix the agent traverses."""
         return tour_cost(self.stochastic_duration_matrix, tour)
 
-    def build_dur_mat_plus_stoch_int_table(self) -> str:
-        """Build a display table: duration matrix + stochastic intervals."""
-        lines = [
-            f"TSP Instance with {self.n} cities",
-            "duration matrix + stochastic intervals:",
-        ]
+    def __str__(self):
+        lines = [f"TSP Instance with {self.n} cities", "duration matrix:"]
         header = "     " + "".join(f"{j + 1:>6}" for j in range(self.n))
         lines.append(header)
         lines.append("     " + "-" * (6 * self.n))
         for i in range(self.n):
-            row = f"{i + 1:>3} |" + "".join(
-                f"{self.duration_matrix[i][j]:>6}" for j in range(self.n)
-            )
+            row = f"{i + 1:>3} |" + "".join(f"{self.duration_matrix[i][j]:>6}" for j in range(self.n))
             lines.append(row)
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # DP memory estimation helpers (moved from TSP_DP_Agent.py)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def memory_requirements_eval(n: int, total_dp_runs: int) -> tuple[bool, float, float]:
+        """|!!!Immutable!!!| If insufficient memory, print the requested warning and return True."""
+        skip, needed_bytes, free_bytes = should_skip_dp_due_to_memory(
+            n=n, total_dp_runs=total_dp_runs
+        )
+        needed_GB = needed_bytes / (1024.0**3)
+        free_GB = free_bytes / (1024.0**3)
+        return skip, needed_GB, free_GB
+
 
 TSPEnvironment = StochasticTSPEnvironment
