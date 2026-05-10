@@ -15,20 +15,35 @@ _EPS = 1e-9  # tolerance for floating-point cost comparison
 class TSP_DP_Agent(TSP_Base_Agent):
     """Solves TSP exactly using the Held-Karp DP algorithm."""
 
-    def __init__(self, env):
+    def __init__(self, env, scenario_choice):
         super().__init__(env)
         # The classic DP solver receives the *known* expected stochastic
         # matrix D + U * I * 0.5 (provided by the Environment), not the
         # random per-instance sample used by the training agents.
-        expected = getattr(env, "expected_stochastic_duration_matrix", None)
-        if expected is None:
-            raise ValueError(
-                "Environment must expose expected_stochastic_duration_matrix for the classic DP solver."
-            )
-        self.duration_matrix = expected
-        self.dist = expected
+        if scenario_choice != "deterministic" and scenario_choice != "expected"  and scenario_choice != "noise":
+            raise ValueError(f"Invalid scenario_choice: {scenario_choice}. Expected 'expected' or 'noise' or 'deterministic'.")
+        
+        if scenario_choice == "deterministic":
+            self.duration_matrix = getattr(env, "duration_matrix", None)
+            if self.duration_matrix is None:
+                raise ValueError(
+                    "Environment must expose duration_matrix for the deterministic DP solver."
+                )
+        elif scenario_choice == "expected":
+            self.duration_matrix = getattr(env, "expected_stochastic_duration_matrix", None)
+            if self.duration_matrix is None:    
+                raise ValueError(
+                    "Environment must expose expected_stochastic_duration_matrix for the expected DP solver."
+                )
+        elif scenario_choice == "noise":
+            self.duration_matrix = getattr(env, "stochastic_duration_matrix", None)
+            if self.duration_matrix is None:
+                raise ValueError(
+                    "Environment must expose stochastic_duration_matrix for the noise DP solver."
+                )
 
-    def solve(self, method="bottom_up", max_tours=1000):
+        
+    def solve(self, method="bottom_up", max_optimal_tours=1000):
         """Solve the TSP instance.
 
         Parameters
@@ -36,7 +51,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
         method : str
             "bottom_up" (Section 5.3, Ref: slides 16-17) or
             "top_down" (Section 5.4, Ref: slides 19-21).
-        max_tours : int
+        max_optimal_tours : int
             Maximum number of optimal tours to enumerate.
 
         Returns
@@ -44,9 +59,9 @@ class TSP_DP_Agent(TSP_Base_Agent):
         (optimal_cost, list_of_tours)
         """
         if method == "bottom_up":
-            return self._solve_bottom_up(max_tours)
+            return self._solve_bottom_up(max_optimal_tours)
         elif method == "top_down":
-            return self._solve_top_down(max_tours)
+            return self._solve_top_down(max_optimal_tours)
         else:
             raise ValueError(f"Unknown method: {method}")
 
@@ -54,7 +69,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
     # Bottom-up DP  (Section 5.3, Ref: slides 16-17)
     # ------------------------------------------------------------------
 
-    def _solve_bottom_up(self, max_tours=1000):
+    def _solve_bottom_up(self, max_optimal_tours=1000):
         """
         Bottom-up (iterative) Held-Karp algorithm.
 
@@ -125,11 +140,13 @@ class TSP_DP_Agent(TSP_Base_Agent):
         # Reconstruct all optimal tours via backtracking
         self.optimal_tours = []
         for last in last_cities:
-            for path in self._backtrack_bu(dp, full, last, max_tours - len(self.optimal_tours)):
+            for path in self._backtrack_bu(
+                dp, full, last, max_optimal_tours - len(self.optimal_tours)
+            ):
                 self.optimal_tours.append([0] + path + [0])
-                if len(self.optimal_tours) >= max_tours:
+                if len(self.optimal_tours) >= max_optimal_tours:
                     break
-            if len(self.optimal_tours) >= max_tours:
+            if len(self.optimal_tours) >= max_optimal_tours:
                 break
 
         return self.optimal_cost, self.optimal_tours
@@ -158,7 +175,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
     # Top-down DP  (Section 5.4, Ref: slides 19-21)
     # ------------------------------------------------------------------
 
-    def _solve_top_down(self, max_tours=1000):
+    def _solve_top_down(self, max_optimal_tours=1000):
         """
         Top-down (recursive + memoization) Held-Karp algorithm.
 
@@ -217,25 +234,25 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         # Reconstruct all optimal tours (same recurrence structure as slides 20-21)
         self.optimal_tours = []
-        self._backtrack_td(choices, 0, full, [0], max_tours)
+        self._backtrack_td(choices, 0, full, [0], max_optimal_tours)
 
         return self.optimal_cost, self.optimal_tours
 
-    def _backtrack_td(self, choices, i, S, path, max_tours):
+    def _backtrack_td(self, choices, i, S, path, max_optimal_tours):
         """Backtrack through the top-down choices to recover optimal tours."""
-        if len(self.optimal_tours) >= max_tours:
+        if len(self.optimal_tours) >= max_optimal_tours:
             return
         if S == 0:
             self.optimal_tours.append(path + [0])
             return
         for j in choices.get((i, S), []):
-            self._backtrack_td(choices, j, S - 2**j, path + [j], max_tours)
+            self._backtrack_td(choices, j, S - 2**j, path + [j], max_optimal_tours)
 
     # ------------------------------------------------------------------
     # Reporting
     # ------------------------------------------------------------------
 
-    def get_results_summary(self, max_display=20):
+    def get_results_summary(self, max_equivalency_table_rows=20):
         """Return a formatted summary of results."""
         if self.optimal_cost is None:
             return "No solution computed yet."
@@ -244,11 +261,13 @@ class TSP_DP_Agent(TSP_Base_Agent):
             f"Number of optimal tours found: {len(self.optimal_tours)}",
             "Optimal tour(s):"
         ]
-        display = min(len(self.optimal_tours), max_display)
+        display = min(len(self.optimal_tours), max_equivalency_table_rows)
         for i in range(display):
             lines.append(f"  {format_tour(self.optimal_tours[i])}")
-        if len(self.optimal_tours) > max_display:
-            lines.append(f"  ... and {len(self.optimal_tours) - max_display} more")
+        if len(self.optimal_tours) > max_equivalency_table_rows:
+            lines.append(
+                f"  ... and {len(self.optimal_tours) - max_equivalency_table_rows} more"
+            )
         return "\n".join(lines)
 
     # ------------------------------------------------------------------

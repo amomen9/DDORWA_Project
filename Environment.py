@@ -62,13 +62,17 @@ class StochasticTSPEnvironment:
     ):
         # Backward-compatible argument handling: many call sites pass the
         # duration matrix as the first positional argument (``cls(matrix)``).
-        if (
-            duration_matrix is None
-            and n_cities is not None
-            and isinstance(n_cities, (list, np.ndarray))
-        ):
-            duration_matrix = n_cities
-            n_cities = None
+        # In that case, the matrix arrives in `n_cities`; detect that and
+        # reinterpret it as `duration_matrix`.
+        if duration_matrix is None and n_cities is not None:
+            arr = np.asarray(n_cities, dtype=float)
+            if arr.ndim == 2:
+                duration_matrix = arr
+                n_cities = None
+            elif arr.ndim == 0:
+                # numpy scalar: allow it to act like an integer city count
+                n_cities = int(arr)
+                duration_matrix = None
 
         self.potential_uncertainty_matrix = potential_uncertainty_matrix
         self.uncertainty_scale = uncertainty_scale
@@ -114,7 +118,7 @@ class StochasticTSPEnvironment:
     @classmethod
     def from_matrix(cls, matrix):
         """Create a TSP environment from an explicit duration matrix."""
-        return cls(matrix)
+        return cls(duration_matrix=matrix)
 
     @classmethod
     def random_instance(cls, n, min_durn=1, max_durn=100, symmetric=True, seed=None):
@@ -206,7 +210,6 @@ class StochasticTSPEnvironment:
             potential_uncertainty_matrix=self.potential_uncertainty_matrix,
             min_uncertainty=0.0,
             max_uncertainty=potential_max,
-            uncertainty_scale=self.uncertainty_scale,
             uncertainty_symmetric=self.uncertainty_symmetric,
             seed=self.seed,
         )
@@ -224,8 +227,26 @@ class StochasticTSPEnvironment:
             + self.potential_uncertainty_matrix * self.uncertainty_inclusion_matrix * 0.5
         )
 
+
         if self.initialize_model:
-            self._construct_state_table()
+            from TSP_DP_Agent import TSP_DP_Agent
+
+            n_cities = self.n
+            estimation = TSP_DP_Agent.dp_memory_estimation(n_cities)
+            required_bytes = int(estimation.get("bytes", 0))
+            free_bytes = int(TSP_DP_Agent.get_free_os_memory_bytes())
+
+            if free_bytes <= 0 or required_bytes > free_bytes:
+                required_gb = float(estimation.get("GB", required_bytes / (1024.0**3)))
+                free_gb = free_bytes / (1024.0**3)
+                print(
+                    f"\nWarning!!! There is not enough space on the host RAM to create the states table for {n_cities}.\n"
+                    f"Required memory:{required_gb:.2f}GB vs available memory:{free_gb:.2f}GB.\n"
+                    f"Classic DP solution will be skipped.\n"
+                )
+                self.initialize_model = False
+            else:
+                self._construct_state_table()
 
     # ------------------------------------------------------------------
     # Gym-like API
@@ -235,7 +256,7 @@ class StochasticTSPEnvironment:
         """Build a 4D observation vector for the policy network."""
         max_city_index = max(1, self.n - 1)
         max_state_index = max(1, self.n_states - 1)
-        max_cost = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
+        max_cost = float(max(1.0, np.max(self.stochastic_duration_matrix) * max(1, self.n)))
         return np.array(
             [
                 float(self.current_location) / max_city_index,
@@ -360,7 +381,12 @@ class StochasticTSPEnvironment:
         canvas[56:64, :progress, 1] = 220
         canvas[56:64, :progress, 2] = 80
 
-        cost_cap = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
+        cost_cap = 1.0
+        if self.DP_Table is not None and self.subset_row_by_city is not None:
+            cost_cap = float(max(1.0, np.max(self.duration_matrix) * max(1, self.n)))
+        elif self.stochastic_duration_matrix is not None:
+            cost_cap = float(max(1.0, np.max(self.stochastic_duration_matrix) * max(1, self.n)))
+
         cost_ratio = min(1.0, self.current_cost / cost_cap)
         cost_width = int(round(cost_ratio * 64))
         canvas[48:54, :cost_width, 2] = 220
@@ -398,7 +424,11 @@ class StochasticTSPEnvironment:
         gc.collect()
 
     def get_duration(self, i, j):
-        return self.duration_matrix[i][j]
+        if self.DP_Table is not None and self.subset_row_by_city is not None:
+            return self.expected_stochastic_duration_matrix[i][j]
+        elif self.stochastic_duration_matrix is not None:
+            return self.stochastic_duration_matrix[i][j]
+        
 
     def get_num_cities(self):
         return self.n
@@ -416,15 +446,20 @@ class StochasticTSPEnvironment:
         """Total cost of a tour on the stochastic matrix the agent traverses."""
         return tour_cost(self.stochastic_duration_matrix, tour)
 
-    def __str__(self):
-        lines = [f"TSP Instance with {self.n} cities", "duration matrix:"]
+    def build_dur_mat_plus_stoch_int_table(self) -> str:
+        """Build a display table: duration matrix + stochastic intervals."""
+        lines = [
+            f"TSP Instance with {self.n} cities",
+            "duration matrix + stochastic intervals:",
+        ]
         header = "     " + "".join(f"{j + 1:>6}" for j in range(self.n))
         lines.append(header)
         lines.append("     " + "-" * (6 * self.n))
         for i in range(self.n):
-            row = f"{i + 1:>3} |" + "".join(f"{self.duration_matrix[i][j]:>6}" for j in range(self.n))
+            row = f"{i + 1:>3} |" + "".join(
+                f"{self.duration_matrix[i][j]:>6}" for j in range(self.n)
+            )
             lines.append(row)
         return "\n".join(lines)
-
 
 TSPEnvironment = StochasticTSPEnvironment

@@ -20,8 +20,9 @@ if _reconfigure is not None:
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
-from mylibrary import generate_random_potential_uncertainty_matrix
+from mylibrary import generate_random_potential_uncertainty_matrix, generate_random_duration_matrix
 from TSP_solve_classic_DP import run_single_DP_experiment
+
 
 
 def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
@@ -45,7 +46,7 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42, time_limit=300):
         tracemalloc.start()
         start = time.perf_counter()
         try:
-            cost, tours = agent.solve(method=method, max_tours=50)
+            cost, tours = agent.solve(method=method, max_optimal_tours=50)
             elapsed = time.perf_counter() - start
             _, peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
@@ -147,12 +148,12 @@ def Test_TSP_DP():
 
     # ---- 1. Assignment example (4 cities) ----------------------------
     
-    # d_example = [
-    #     [0, 8.0, 13, 16.0],
-    #     [8.0, 0, 4.0, 7.0 ],
-    #     [13, 4.0, 0,  8.0 ],
-    #     [16.0, 7.0, 8.0,0 ],
-    # ]
+    d_example = [
+        [0, 8.0, 13, 16.0],
+        [8.0, 0, 4.0, 7.0 ],
+        [13, 4.0, 0,  8.0 ],
+        [16.0, 7.0, 8.0,0 ],
+    ]
     
     # result = run_DP_experiment(
     #     d_example,
@@ -163,30 +164,46 @@ def Test_TSP_DP():
     #     n_repetitions=10,
     # )
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    
+    n_cities = 5
     # Random instance
-    duration_mat = TSPEnvironment.random_instance(
-        n=5, min_durn=10, max_durn=30, symmetric=True, seed=42).duration_matrix
-    print("TSP duration matrix for policy-based training:")
-    print(duration_mat)
-    max_uncertainty = np.max(duration_mat)
-    potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
-        duration_matrix=duration_mat,
-        min_uncertainty=0.0,
-        max_uncertainty=max_uncertainty,
-        uncertainty_scale=0.3,
-        uncertainty_symmetric=True,
-        seed=42,
-    )
-    print(f"Potential uncertainty matrix for policy-based training:\n{potential_uncertainty_matrix}")
+    env = TSPEnvironment(
+            n_cities=n_cities,
+            duration_matrix=d_example, #generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
+            potential_uncertainty_matrix=None,
+            uncertain_routes=[(1, 2), (1, 3)],
+            uncertainty_scale=0.0,
+            uncertainty_symmetric=True,
+            initialize_model=True,
+            seed=None,                     
+        )                 
+    
+    #duration_mat = TSPEnvironment.random_instance(
+    #    n=5, min_durn=10, max_durn=30, symmetric=True, seed=42).duration_matrix
+    print("TSP duration matrix for policy-based training:\n")
+    print("duration_matrix:\n", env.duration_matrix, "\n\n")
+    print("potential_uncertainty_matrix:\n", env.potential_uncertainty_matrix,"\n\n")
+    print("stochastic_duration_matrix:\n", env.stochastic_duration_matrix, "\n\n")
+    print("expected_stochastic_duration_matrix:\n", env.expected_stochastic_duration_matrix, "\n\n")
+    # max_uncertainty = np.max(env.stochastic_duration_matrix)
+    # potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
+    #     duration_matrix=duration_mat,
+    #     min_uncertainty=0.0,
+    #     max_uncertainty=max_uncertainty,
+    #     uncertainty_scale=0.3,
+    #     uncertainty_symmetric=True,
+    #     seed=42,
+    # )
+    print(f"Effective noise matrix for policy-based training:\n\n{env.effective_noise_matrix}\n")
 
-    result = run_single_DP_experiment(
-        duration_matrix=duration_mat,
-        label=f"Example ({len(duration_mat)} cities)",
-        method="bottom_up",
-        potential_uncertainty_matrix=potential_uncertainty_matrix/2,  # Scale down the uncertainty for the DP solve to have the mean of uncertainty distribution
-        uncertain_routes=unc_routes5,
-    )
+    result = None
+    if env.initialize_model:
+        result = run_single_DP_experiment(
+            env=env,
+            method="bottom_up",
+            max_optimal_tours=50,
+            max_equivalency_table_rows=100,
+            seed=None
+        )
     
     # ---- 2. Lecture example (5 cities, Ref: slide 17) -----------------
     # d_lecture = [
@@ -254,24 +271,24 @@ def Test_TSP_DP():
 
     #################[ Global Parameters ]################
     global_config = {
+        "n_repetitions": 1,                 # Default: 5
+        # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
-        "n_repetitions": 5,                 # Default: 5
-        # Plotting parameters
         "plot_smoothing_window": [1, 101, 201, 251, 351],  # Use multiple values to plot multiple curves. Default: [1, 51, 101, 201, 251, 301]. Set to [1] to skip smoothing.
         "curve_confidence_interval": 0.6,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
         "curve_shaded_area_opacity": 0.05,  # Opacity of the shaded area for confidence intervals. Default: 0.05 (5% opacity).
-        "use_existing_disk_data": False,     # Whether to use existing data (.xlsx files) from disk if exists.
-        "curve_plot": False,                # Show learning curve plot window at the end.
+        "use_existing_disk_data": True,      # Whether to use existing data (.xlsx files) from disk if exists.
+        "curve_plot": True,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
+        "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
+        "Environment": env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
         "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
-        "max_episode_length": len(duration_mat) + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
+        "max_episode_length": env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # TSP-specific: fixed duration matrix used by every repetition's env
-        "tsp_matrix": duration_mat,
-        "TSP_Optimal_Cost": result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         "baseline_model": "A2C"          # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.   
     }
     ################[ End Global Parameters ]################
@@ -293,7 +310,7 @@ def Test_TSP_DP():
     # ------------- End REINFORCE hyperparameters -----------
 
     # ------------- Algorithm Type: AC hyperparameters (optimal) ----
-    include_AC_in_training = False
+    include_AC_in_training = True
     ac_config = {
         "gamma": [0.99],
         "actor_lr": [0.001],                   # 2D actor learning rate(s) to sweep
@@ -334,7 +351,7 @@ def Test_TSP_DP():
 
     # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
     # ------------- Algorithm: DQN hyperparameters (optimal) ----
-    include_DQN_in_training = False
+    include_DQN_in_training = True
     dqn_config = {
         "gamma": 0.99,
         "learning_rate": [0.001],

@@ -101,7 +101,6 @@ def generate_dynamic_noise_matrix(
     potential_uncertainty_matrix,
     min_uncertainty=0.0,
     max_uncertainty=10.0,
-    uncertainty_scale=1.0,
     uncertainty_symmetric=False,
     seed=None,
 ):
@@ -121,7 +120,7 @@ def generate_dynamic_noise_matrix(
                 lower_bound=0,
                 upper_bound=potential_uncertainty_matrix[i][j],
                 distribution_type="uniform",
-            ) * uncertainty_scale
+            )
             u = round(u, 2)  # Round to 2 decimal places for cleaner output
             if u < min_uncertainty:
                 u = min_uncertainty
@@ -136,7 +135,7 @@ def generate_dynamic_noise_matrix(
                     lower_bound=0,
                     upper_bound=potential_uncertainty_matrix[j][i],
                     distribution_type="uniform",
-                ) * uncertainty_scale
+                )
                 u = round(u, 2)  # Round to 2 decimal places for cleaner output
                 if u < min_uncertainty:
                     u = min_uncertainty

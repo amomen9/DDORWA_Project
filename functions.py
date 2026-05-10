@@ -195,7 +195,7 @@ class Policy_NN(nn.Module):
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
-    experiments,
+    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "DQN"]. Case-insensitive. Must be one of these four.
     *,
     global_config=None,
     reinforce_config=None,
@@ -222,12 +222,14 @@ def run_selected_experiments(
     """
     # ── Unpack global config ──
     gc = global_config or {}
+    env = gc.get("Environment", None)
     benchmark_curve = gc.get("benchmark_curve", 1)
     benchmark_name = gc.get("benchmark_name", "Baseline")
     n_repetitions = int(gc.get("n_repetitions", 5))
     plot_smoothing_window = gc.get("plot_smoothing_window", np.array([1]))
     curve_confidence_interval = gc.get("curve_confidence_interval", 0.6)
     curve_shaded_area_opacity = gc.get("curve_shaded_area_opacity", 0.05)
+    plot_trim_margin = float(gc.get("plot_trim_margin", 5.0))
     use_existing_disk_data = gc.get("use_existing_disk_data", True)
     format_sheets = bool(gc.get("format_sheets", False))
     formatted_sheets = bool(gc.get("formatted_sheets", False))
@@ -237,40 +239,16 @@ def run_selected_experiments(
     base_seed = int(gc.get("base_seed", 42))
     curve_plot = gc.get("curve_plot", False)
     animation_plot = gc.get("animation_plot", False)
-    tsp_matrix = gc.get("tsp_matrix", None)
+    raw_optimal_plot_value = gc.get("TSP_Optimal_Cost", 0.0)
+    optimal_plot_value = None if raw_optimal_plot_value is None else float(raw_optimal_plot_value)
 
-    optimal_episode_return = max_episode_length
-    # optimal_episode_return = gc.get("optimal_episode_return")
-    # if optimal_episode_return is None:
-    #     print("Warning: optimal_episode_return is not set in global_config. Defaulting to max_episode_length.")
-    #     optimal_episode_return = max_episode_length
-    optimal_episode_return = float(optimal_episode_return)
+    if env is None:
+        print("Env is None")
+        env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
+    assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
+    tsp_matrix = np.asarray(env.stochastic_duration_matrix, dtype=float)
 
-    plot_as_cost = tsp_matrix is not None
-    tsp_optimal_cost = gc.get("TSP_Optimal_Cost", None)
-
-    # If the caller explicitly provides the known TSP optimum cost, use it for
-    # the "TSP optimum" line in the plot.
-    if plot_as_cost and tsp_optimal_cost is not None:
-        optimal_episode_value = float(tsp_optimal_cost)
-    elif plot_as_cost:
-        from TSP_DP_Agent import TSP_DP_Agent
-
-        tsp_duration_matrix = np.asarray(tsp_matrix, dtype=float)
-        tsp_env = environ.TSPEnvironment(
-            tsp_duration_matrix,
-            potential_uncertainty_matrix=np.zeros_like(tsp_duration_matrix, dtype=float),
-            uncertain_routes=[],
-            uncertainty_scale=0.0,
-            uncertainty_symmetric=False,
-            seed=base_seed,
-        )
-        tsp_agent = TSP_DP_Agent(tsp_env)
-        optimal_episode_value, _ = tsp_agent.solve(method="bottom_up", max_tours=1)
-    else:
-        optimal_episode_value = float(optimal_episode_return)
-
-    optimal_plot_value = float(optimal_episode_value)
+    plot_as_cost = optimal_plot_value is not None
 
     # Optional: use one of the trained algorithms' output curve as the benchmark
     # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
@@ -404,7 +382,7 @@ def run_selected_experiments(
             if plot_as_cost:
                 benchmark_values = -benchmark_values
             benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
-            if not plot_as_cost:
+            if (not plot_as_cost) and optimal_plot_value is not None:
                 benchmark_returns = np.minimum(benchmark_returns, float(optimal_plot_value))
             pc_benchmark_steps = benchmark_steps
         else:
@@ -422,7 +400,8 @@ def run_selected_experiments(
             "plot": plot_obj,
             "benchmark_steps": pc_benchmark_steps,
             "benchmark_returns": benchmark_returns,
-            "y_max": float(optimal_plot_value),
+            "y_max": float(optimal_plot_value) if optimal_plot_value is not None else float("-inf"),
+            "y_min": float(optimal_plot_value) if optimal_plot_value is not None else float("inf"),
         })
 
     # ── Load existing results or run experiments (per algorithm) ──
@@ -432,7 +411,7 @@ def run_selected_experiments(
     setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = [None] * len(all_setting_jobs)
     algo_filenames = {}    # algo_upper -> base_filename
     algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
-    pending_settings = []  # (global_idx, job) — need to be computed
+    pending_settings = []  # (global_idx, job) - need to be computed
     algos_needing_save = set()
 
     # ── Pass 1: load from disk, collect and logically append what still needs running ──
@@ -556,7 +535,8 @@ def run_selected_experiments(
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
             for pc in plot_configs:
                 smoothed = _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"]))
-                smoothed = np.minimum(smoothed, float(optimal_episode_return))
+                if optimal_plot_value is not None:
+                    smoothed = np.minimum(smoothed, float(optimal_plot_value))
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
@@ -565,7 +545,7 @@ def run_selected_experiments(
 
     # ── Also load all OTHER Excel files from the "data sheets" directory ──
     # Only files whose algo prefix (first word of filename) matches a selected
-    # algorithm are loaded — this enforces include_<algo>_in_training = False.
+    # algorithm are loaded - this enforces include_<algo>_in_training = False.
     extra_curves = []
     if use_existing_disk_data:
         algo_configs = {k: v for k, v in algo_configs_map.items() if v is not None}
@@ -576,10 +556,10 @@ def run_selected_experiments(
         )
         for curve_info in all_disk_curves:
             if curve_info["source_file"] in current_basenames:
-                continue  # skip — already handled above
+                continue  # skip - already handled above
             source_algo = os.path.splitext(curve_info["source_file"])[0].upper()
             if source_algo not in algo_jobs:
-                continue  # include_<algo>_in_training is False — skip
+                continue  # include_<algo>_in_training is False - skip
             extra_curves.append(curve_info)
         if extra_curves:
             from collections import Counter
@@ -607,17 +587,37 @@ def run_selected_experiments(
                 plot_values = -lc_w
                 y_cap = None
             else:
-                plot_values = np.minimum(lc_w, float(optimal_plot_value))
-                y_cap = float(optimal_plot_value)
+                if optimal_plot_value is None:
+                    plot_values = lc_w
+                    y_cap = None
+                else:
+                    plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                    y_cap = float(optimal_plot_value)
             plot_obj = pc["plot"]
             plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label)
             if plot_values.size:
                 pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
+                pc["y_min"] = min(pc["y_min"], float(np.min(plot_values)))
             if shade_ci:
                 plot_obj.add_shaded_ci(
                     timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=n_repetitions,
                     alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_upper_cap=y_cap,
+                    y_lower_cap=(
+                        np.asarray(plot_values, dtype=np.float32)
+                        if optimal_plot_value is None
+                        else np.minimum(
+                            np.asarray(plot_values, dtype=np.float32),
+                            float(optimal_plot_value),
+                        ).tolist()
+                    ),
+                    y_upper_cap=(
+                        np.asarray(plot_values, dtype=np.float32)
+                        if optimal_plot_value is None
+                        else np.maximum(
+                            np.asarray(plot_values, dtype=np.float32),
+                            float(optimal_plot_value),
+                        ).tolist()
+                    ),
                 )
 
     # ── 2. Plot extra curves from other Excel files ──
@@ -635,18 +635,38 @@ def run_selected_experiments(
                 plot_values = -lc_w
                 y_cap = None
             else:
-                plot_values = np.minimum(lc_w, float(optimal_plot_value))
-                y_cap = float(optimal_plot_value)
+                if optimal_plot_value is None:
+                    plot_values = lc_w
+                    y_cap = None
+                else:
+                    plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                    y_cap = float(optimal_plot_value)
             plot_obj = pc["plot"]
             plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label, ls="solid")
             if plot_values.size:
                 pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
+                pc["y_min"] = min(pc["y_min"], float(np.min(plot_values)))
             if shade_ci and "n_repetitions" in curve_info:
                 plot_obj.add_shaded_ci(
                     timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(),
                     n=int(curve_info.get("n_repetitions", n_repetitions)),
                     alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_upper_cap=y_cap,
+                    y_lower_cap=(
+                        np.asarray(plot_values, dtype=np.float32)
+                        if optimal_plot_value is None
+                        else np.minimum(
+                            np.asarray(plot_values, dtype=np.float32),
+                            float(optimal_plot_value),
+                        ).tolist()
+                    ),
+                    y_upper_cap=(
+                        np.asarray(plot_values, dtype=np.float32)
+                        if optimal_plot_value is None
+                        else np.maximum(
+                            np.asarray(plot_values, dtype=np.float32),
+                            float(optimal_plot_value),
+                        ).tolist()
+                    ),
                 )
 
     # ── Add benchmark + optimum to each plot ──
@@ -659,33 +679,105 @@ def run_selected_experiments(
                 benchmark_steps_arr.tolist(), benchmark_returns_arr.tolist(),
                 label=benchmark_name, ls=":", c="gray",
             )
-            if benchmark_returns_arr.size:
-                pc["y_max"] = max(pc["y_max"], float(np.max(benchmark_returns_arr)))
-        plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
-        x_left = float(plot_obj.ax.get_xlim()[0])
-        plot_obj.ax.text(
-            x_left,
-            optimal_plot_value,
-            f"TSP optimum: {optimal_plot_value:g}",
-            va="top",
-            ha="left",
-            fontsize=8,
-            color="k",
-        )
-        pc["y_max"] = max(pc["y_max"], float(optimal_plot_value))
+            # Benchmark curve is drawn for reference, but must not affect the
+            # trimming range (y_min/y_max) used for the y-axis limits.
+        if optimal_plot_value is not None:
+            plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
+            x_left = float(plot_obj.ax.get_xlim()[0])
+            plot_obj.ax.text(
+                x_left,
+                optimal_plot_value,
+                f"TSP optimum: {optimal_plot_value:g}",
+                va="top",
+                ha="left",
+                fontsize=8,
+                color="k",
+            )
+            opt = float(optimal_plot_value)
+            pc["y_max"] = max(pc["y_max"], opt)
+            pc["y_min"] = min(pc["y_min"], opt)
+        else:
+            # No horizontal line, but keep legend entry.
+            plot_obj.ax.plot([], [], label="Memory Insufficient", ls="--", c="k")
 
     expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
     legend_headroom = max(33, 30 + 7.5 * expected_legend_entries)
+
     for pc in plot_configs:
-        pc["plot"].set_ylim(0, pc["y_max"] + legend_headroom)
+        y_min = float(pc.get("y_min", float("inf")))
+        y_max = float(pc.get("y_max", 0.0))
+
+        if np.isfinite(y_min):
+            y_range = max(y_max - y_min, 0.0)
+            y_lower = y_min - (y_range / max(plot_trim_margin, 1e-12))
+        else:
+            # Fallback (shouldn't normally happen if curves were added)
+            y_lower = 0.0
+
+        pc["plot"].set_ylim(y_lower, y_max + legend_headroom)
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
     
     #### Save all plots with a filename that includes the experiment names and smoothing window info
+    plots_dir = "plots"
+    os.makedirs(plots_dir, exist_ok=True)
+    existing_plot_files = {
+        f for f in os.listdir(plots_dir)
+        if os.path.isfile(os.path.join(plots_dir, f))
+    }
+    
+    plot_entries: list[tuple[dict, str]] = []
     for pc in plot_configs:
         window = int(pc["window"])
         suffix = f"w{window}-not-smoothed" if window <= 1 else f"w{window}-smoothed"
-        pc["plot"].save(f"{plot_filename_tag}_{suffix}.png")
+        filename = f"{plot_filename_tag}_{suffix}.png"
+        plot_entries.append((pc, filename))
+    
+    # Save all plots for this run and report how many plots we saved.
+    new_plot_count = len(plot_entries)
+    
+
+    for pc, filename in plot_entries:
+        pc["plot"].save(filename)
+        # Prevent individual smoothing-window figures from popping up;
+        # keep only the combined figure (if created) for plt.show().
+        try:
+            plt.close(pc["plot"].fig)
+        except Exception:
+            pass
+
+    combined_created = False
+    # Additionally: show/save one combined figure (side-by-side subplots)
+    # for smoothing windows 101 and 201, using the already-saved PNGs.
+    window_to_filename: dict[int, str] = {
+        int(pc["window"]): filename for pc, filename in plot_entries
+    }
+    combined_windows = [101, 201]
+    if all(w in window_to_filename for w in combined_windows):
+        combined_images = []
+        combined_missing = False
+        for w in combined_windows:
+            fpath = os.path.join(plots_dir, window_to_filename[w])
+            if not os.path.isfile(fpath):
+                combined_missing = True
+                break
+            combined_images.append(plt.imread(fpath))
+
+        if not combined_missing:
+            fig_combined, axes_combined = plt.subplots(1, 2, figsize=(14, 5))
+            for ax, w, img in zip(axes_combined, combined_windows, combined_images):
+                ax.imshow(img)
+                ax.axis("off")
+                ax.set_title(f"Smoothing window: {w}", fontsize=10)
+
+            fig_combined.tight_layout()
+            combined_filename = f"{plot_filename_tag}_w101-w201-combined.png"
+            combined_path = os.path.join(plots_dir, combined_filename)
+            fig_combined.savefig(combined_path, dpi=300)
+            combined_created = True
+            print(f"Saved combined 101/201 plot to {combined_path}")
+
+    print(f"Saved {new_plot_count} new plot(s) to {plots_dir}/")
 
     # ── Optional animation (uses last REINFORCE episode if available) ──
     if animation_plot and "REINFORCE" in [e.upper() for e in experiments]:
@@ -714,7 +806,7 @@ def run_selected_experiments(
             policy=lambda obs: trained_nn_policy(agent.actor, obs),
         )
 
-    if curve_plot or animation_plot:
+    if curve_plot or animation_plot or combined_created:
         plt.show()
 
     total_time = (time.perf_counter() - start_time) / 60.0
@@ -854,7 +946,7 @@ def average_over_repetitions(
                     run_seed = base_seed + rep
                     future = executor.submit(
                         _run_single_repetition,
-                        method=method,
+                        policy_based_method=method,
                         actor_hidden_nn=actor_hidden_nn,
                         critic_hidden_nn=critic_hidden_nn,
                         actor_lr=actor_lr,
@@ -915,7 +1007,7 @@ def average_over_repetitions(
         for rep in range(n_repetitions):
             run_seed = base_seed + rep
             rep_returns, rep_timesteps = _run_single_repetition(
-                method=method,
+                policy_based_method=method,
                 actor_hidden_nn=actor_hidden_nn,
                 critic_hidden_nn=critic_hidden_nn,
                 actor_lr=actor_lr,
@@ -960,7 +1052,7 @@ def average_over_repetitions(
 
 
 def _run_single_repetition(
-    method,
+    policy_based_method,
     actor_hidden_nn,
     critic_hidden_nn=np.array([64, 64]),
     actor_lr=0.001,
@@ -970,11 +1062,11 @@ def _run_single_repetition(
     n_timesteps=1000000,
     eval_interval=250,
     run_seed=42,
-    rep_index=0,
+    rep_index=0,    # used for progress bar labeling and positioning when running in parallel
     n_repetitions=1,
     enable_progress_bar=True,
-    shared_step_counter=None,
-    n_agent_state_elements=4,
+    shared_step_counter=None,   # used for progress bar updates when running in parallel
+    n_agent_state_elements=4,   # not currently used - all TSP agents use the same state representation, but this is here for future flexibility if we want to experiment with different state representations that may require more/less input features to the policy network
     n_actions=2,
     TN_step=10,
     tsp_matrix=None,
@@ -997,7 +1089,7 @@ def _run_single_repetition(
     else:
         env = environ.TSPEnvironment.random_instance(4, seed=run_seed)
 
-    if method == "REINFORCE":
+    if policy_based_method == "REINFORCE":
         from TSP_REINFORCE_Agent import TSP_REINFORCE_Agent
         from TSP_train_REINFORCE import run_TSP_reinforce
 
@@ -1018,7 +1110,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
         )
-    elif method == "ac":
+    elif policy_based_method == "ac":
         from TSP_AC_Agent import TSP_AC_Agent
         from TSP_train_AC import run_TSP_ac
 
@@ -1040,7 +1132,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
         )
-    elif method == "a2c":
+    elif policy_based_method == "a2c":
         from TSP_A2C_Agent import TSP_A2C_Agent
         from TSP_train_A2C import run_TSP_a2c
 
@@ -1065,6 +1157,6 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
         )
     else:
-        raise ValueError(f"Unknown method: {method}")
+        raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
     return rep_returns, rep_timesteps

@@ -67,7 +67,9 @@ def _compute_held_karp_dp_table(duration_matrix: np.ndarray) -> np.ndarray:
     return dp
 
 
-def _extract_optimal_tours_from_dp_table(duration_matrix, dp_table, max_tours=1000):
+def _extract_optimal_tours_from_dp_table(
+    duration_matrix, dp_table, max_optimal_tours=1000
+):
     """Recover all optimal tours from a Held-Karp DP table."""
     dist = np.asarray(duration_matrix, dtype=float)
     n = len(dist)
@@ -124,12 +126,12 @@ def _extract_optimal_tours_from_dp_table(duration_matrix, dp_table, max_tours=10
 
     tours = []
     for last in last_cities:
-        remaining = max_tours - len(tours)
+        remaining = max_optimal_tours - len(tours)
         for path in backtrack(full, last, remaining):
             tours.append([0] + path + [0])
-            if len(tours) >= max_tours:
+            if len(tours) >= max_optimal_tours:
                 break
-        if len(tours) >= max_tours:
+        if len(tours) >= max_optimal_tours:
             break
 
     return float(best_cost), tours
@@ -333,7 +335,9 @@ def _build_route_equivalency_rows(det_tours, avg_tours, det_matrix, avg_matrix, 
     return rows
 
 
-def _format_route_equivalency_table(rows, max_display=10):
+def _format_route_equivalency_table(
+    rows, max_equivalency_table_rows=10
+):
     """Render the route comparison table as a polished aligned block."""
     headers = [
         "row",
@@ -345,7 +349,7 @@ def _format_route_equivalency_table(rows, max_display=10):
         "Det Individual Route Costs",
         "Unc Individual Route Costs",
     ]
-    display_rows = rows[:max_display]
+    display_rows = rows[:max_equivalency_table_rows]
 
     def _wrap_header_text(text, max_width):
         """Wrap header text without changing its characters."""
@@ -436,15 +440,26 @@ def _format_route_equivalency_table(rows, max_display=10):
     for row in table_rows:
         lines.append(" | ".join(_render_cell(row[i], i) for i in range(len(headers))))
 
-    if len(rows) > max_display:
+    if len(rows) > max_equivalency_table_rows:
         lines.append(
-            f"... truncated ({len(rows) - max_display} more row(s); increase max_display to show them)"
+            f"... truncated ({len(rows) - max_equivalency_table_rows} more row(s); increase max_equivalency_table_rows to show them)"
         )
 
     return lines
 
 
-def _print_trial_summary(method, n_repetitions, det_cost, avg_cost, det_tours, avg_tours, det_matrix, avg_matrix, avg_opt_cost, max_display=10):
+def _print_trial_summary(
+    method,
+    n_repetitions,
+    det_cost,
+    avg_cost,
+    det_tours,
+    avg_tours,
+    det_matrix,
+    avg_matrix,
+    avg_opt_cost,
+    max_equivalency_table_rows=10,
+):
     """Print the compact post-preview summary requested by the experiment output."""
     print(f"#Trial repetitions = {n_repetitions}")
     print(f"Method = {method}")
@@ -458,7 +473,7 @@ def _print_trial_summary(method, n_repetitions, det_cost, avg_cost, det_tours, a
     print()
     for line in _format_route_equivalency_table(
         _build_route_equivalency_rows(det_tours, avg_tours, det_matrix, avg_matrix, avg_opt_cost),
-        max_display=max_display,
+        max_equivalency_table_rows=max_equivalency_table_rows,
     ):
         print(line)
 
@@ -469,8 +484,8 @@ def run_single_DP_experiment(
     duration_matrix,
     label,
     method="bottom_up",
-    max_tours=100,
-    max_display=10,
+    max_optimal_tours=100,
+    max_equivalency_table_rows=10,
     potential_uncertainty_matrix=None,
     uncertain_routes=None,
     uncertainty_scale=0.2,
@@ -512,7 +527,7 @@ def run_single_DP_experiment(
     print(f"{'=' * 65}")
     print("  DP experiment (deterministic baseline + single uncertain run)")
     print(f"{'=' * 65}")
-    print(f"  ({n_cities} cities) — deterministic vs uncertain")
+    print(f"  ({n_cities} cities) - deterministic vs uncertain")
     print(f"{'=' * 65}")
 
     preview_env = TSPEnvironment(
@@ -546,7 +561,9 @@ def run_single_DP_experiment(
     det_agent = TSP_DP_Agent(det_env)
 
     start = time.perf_counter()
-    det_cost, det_tours = det_agent.solve(method=method, max_tours=max_tours)
+    det_cost, det_tours = det_agent.solve(
+        method=method, max_optimal_tours=max_optimal_tours
+    )
     det_elapsed = time.perf_counter() - start
 
     det_dp_table = None
@@ -564,7 +581,9 @@ def run_single_DP_experiment(
     unc_agent = TSP_DP_Agent(unc_env)
 
     start = time.perf_counter()
-    unc_cost, unc_tours = unc_agent.solve(method=method, max_tours=max_tours)
+    unc_cost, unc_tours = unc_agent.solve(
+        method=method, max_optimal_tours=max_optimal_tours
+    )
     unc_elapsed = time.perf_counter() - start
 
     unc_dp_table = None
@@ -607,7 +626,7 @@ def run_scaling_experiments(sizes, method="bottom_up", seed=42):
 
         tracemalloc.start()
         start = time.perf_counter()
-        cost, tours = agent.solve(method=method, max_tours=50)
+        cost, tours = agent.solve(method=method, max_optimal_tours=50)
         elapsed = time.perf_counter() - start
         _, peak_bytes = tracemalloc.get_traced_memory()
         tracemalloc.stop()
@@ -634,7 +653,7 @@ if __name__ == "__main__":
         method="bottom_up",
         potential_uncertainty_matrix=np.zeros_like(duration_mat, dtype=float),
         uncertain_routes=[],
-        max_tours=10,
+        max_optimal_tours=10,
         return_tables=False,
     )
     print("OK", res["deterministic"]["cost"], res["average"]["cost"])
