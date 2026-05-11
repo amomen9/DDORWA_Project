@@ -9,10 +9,15 @@ import Environment as environ
 import functions as fn
 import os
 import time
+import time as _time
 from datetime import datetime
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing import Manager
 from Helper import (
     LearningCurvePlot,
     smooth,
+    _create_step_progress_bar,
 )
 
 
@@ -514,7 +519,6 @@ def run_selected_experiments(
                 continue  # include_<algo>_in_training is False - skip
             extra_curves.append(curve_info)
         if extra_curves:
-            from collections import Counter
             counts = Counter(c["source_file"] for c in extra_curves)
             for fname, n in sorted(counts.items()):
                 print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
@@ -723,11 +727,6 @@ def average_over_repetitions(
 ):
     """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
 
-    from concurrent.futures import ProcessPoolExecutor, as_completed
-    from multiprocessing import Manager
-    from Helper import _create_step_progress_bar
-    import time as _time
-
     returns_over_repetitions = []
     timesteps = None
 
@@ -868,9 +867,6 @@ def _run_single_repetition(
     TN_step=10,
 ):
     """Run one training repetition (pickle-safe for ProcessPoolExecutor)."""
-
-    import torch
-    import Environment as environ
 
     torch.manual_seed(run_seed)
 

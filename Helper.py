@@ -10,6 +10,9 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import os
+from tqdm import tqdm
+from scipy.stats import t as t_dist
+from scipy.signal import savgol_filter
 # Import Environment lazily inside __main__ to avoid circular imports during
 # multiprocessing worker startup.
 # from statsmodels.nonparametric.kernel_regression import KernelReg
@@ -17,7 +20,6 @@ import os
 
 def _create_step_progress_bar(total, desc, position=None, leave=True):
     """Create a tqdm progress bar with the shared project formatting."""
-    from tqdm import tqdm
 
     tqdm_kwargs = {
         "total": total,
@@ -57,7 +59,6 @@ class LearningCurvePlot:
         '''Add a shaded confidence band around the mean curve.
         alpha controls CI significance (e.g., 0.05 for 95% CI),
         fill_opacity controls the visual transparency of the shaded area.'''
-        from scipy.stats import t as t_dist
         x_arr = np.asarray(x, dtype=np.float32)
         y_mean_arr = np.asarray(y_mean, dtype=np.float32)
         y_std_arr = np.asarray(y_std, dtype=np.float32)
@@ -105,7 +106,6 @@ def smooth(y, window, poly=2):
     y: vector to be smoothed 
     window: size of the smoothing window '''
     # Lazy import so multiprocessing workers don't import SciPy DLLs at startup
-    from scipy.signal import savgol_filter
     return savgol_filter(y, window, poly)
 
 ### One suggested simplest policy {eps, 1-eps} is below, however, I implement the one that was mentioned in the assignment instead.

@@ -12,6 +12,8 @@ run_single_DP_experiment (no n_repetitions argument).
 
 import time
 import tracemalloc
+import io
+import contextlib
 
 import numpy as np
 
@@ -331,6 +333,7 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
 
     def add_avg_only_row(route_tuple):
         route = list(route_tuple)
+        det_cost = _tour_cost_value(det_matrix, route)
         avg_cost = _tour_cost_value(avg_matrix, route)
 
         rows.append(
@@ -338,10 +341,10 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
                 "tour": route,
                 "deterministic_route": "Not found",
                 "uncertain_route": format_tour(route),
-                "deterministic_cost": "Not found",
+                "deterministic_cost": _format_scalar_value(det_cost),
                 "uncertain_cost": _format_scalar_value(avg_cost),
-                "extra_cost": "Not found",
-                "deterministic_individual_route_costs": "Not found",
+                "extra_cost": _format_scalar_value(avg_cost - avg_opt_cost) if np.isfinite(avg_opt_cost) else "Not found",
+                "deterministic_individual_route_costs": _format_route_edge_costs(det_matrix, route),
                 "uncertain_individual_route_costs": _format_route_edge_costs(avg_matrix, route),
             }
         )
@@ -624,9 +627,6 @@ def run_single_DP_experiment(
       - report: a string containing everything this function printed
                 (including prints from nested helper calls).
     """
-    import io
-    import contextlib
-
     report_buffer = io.StringIO()
 
     with contextlib.redirect_stdout(report_buffer):

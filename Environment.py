@@ -3,6 +3,7 @@ Environment.py - TSP problem instance (duration matrix, uncertainty matrix, and 
 """
 
 import itertools
+import gc
 import numpy as np
 from mylibrary import (
     generate_random_duration_matrix,
@@ -426,7 +427,6 @@ class StochasticTSPEnvironment:
         self.initialize_model = False
 
         # Best-effort cleanup (especially helpful for large object-dtype arrays)
-        import gc
         gc.collect()
 
     def get_duration(self, i, j):

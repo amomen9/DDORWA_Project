@@ -11,6 +11,8 @@ import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import os
 from scipy.signal import savgol_filter
+from tqdm import tqdm
+from scipy.stats import t as t_dist
 # Import Environment lazily inside __main__ to avoid circular imports during
 # multiprocessing worker startup.
 # from statsmodels.nonparametric.kernel_regression import KernelReg
@@ -18,7 +20,6 @@ from scipy.signal import savgol_filter
 
 def _create_step_progress_bar(total, desc, position=None, leave=True):
     """Create a tqdm progress bar with the shared project formatting."""
-    from tqdm import tqdm
 
     tqdm_kwargs = {
         "total": total,
@@ -57,7 +58,6 @@ class LearningCurvePlot:
         '''Add a shaded confidence band around the mean curve.
         alpha controls CI significance (e.g., 0.05 for 95% CI),
         fill_opacity controls the visual transparency of the shaded area.'''
-        from scipy.stats import t as t_dist
         t_crit = t_dist.ppf(1 - alpha / 2, df=max(n - 1, 1))
         margin = t_crit * y_std / np.sqrt(max(n, 1))
         y_lower = y_mean - margin

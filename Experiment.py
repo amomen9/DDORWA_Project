@@ -151,16 +151,16 @@ def Test_TSP():
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 40000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Algorithm selection
         "baseline_model": "A2C",         # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
         # Trained-model evaluation (appended to the DP equivalency table)
-        "n_use_trained_model": 10,                  # Episodes per matrix loop (det / expected / stochastic).
-        "action_selection_method": "argmax",        # "argmax" (greedy) or "sample" (categorical sampling).
-        "trained_model_reseed_seed": 12345,         # Seed passed to dp_env.reseed_noise() before the stochastic-matrix loop.
+        "n_use_trained_model": 10,                  # Episode runs per matrix (det / expected / stochastic) loop.
+        "action_selection_method": "sample",        # "argmax" (greedy) or "sample" (categorical sampling).
+        "trained_model_reseed_seed": None,         # Seed passed to dp_env.reseed_noise() before the stochastic-matrix loop.
     }
     ################[ End Global Parameters ]################
 
@@ -204,7 +204,7 @@ def Test_TSP():
     include_A2C_in_training = False
     a2c_config = {
         "gamma": [1],                # list of discount factors to sweep
-        "actor_lr": [0.0004],          # policy learning rate(s) to sweep
+        "actor_lr": [0.00035],          # policy learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
@@ -305,6 +305,9 @@ def Test_TSP():
         dqn_config=dqn_config,
     )
     print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean-dp_env.expected_stochastic_duration_matrix, "\n\n")
+
+
+
 
     # ─── Evaluate the trained baseline model and append rows to the DP equivalency table ───
     _baseline_for_eval = global_config.get("baseline_model")

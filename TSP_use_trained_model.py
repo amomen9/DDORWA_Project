@@ -158,6 +158,10 @@ def evaluate_trained_model_on_matrices(
 
     if reseed_seed is not None:
         dp_env.reseed_noise(reseed_seed)
+    else:
+        dp_env.reseed_noise()  # reseed with a random seed to get a different stochastic matrix
+    
+    print(f"Matrix means dur, exp, sto: {np.mean(dp_env.duration_matrix.flatten())}, {np.mean(dp_env.expected_stochastic_duration_matrix.flatten())}, {np.mean(dp_env.stochastic_duration_matrix.flatten())}")
     stochastic_matrix = np.asarray(dp_env.stochastic_duration_matrix, dtype=float).copy()
 
     matrices = [
