@@ -318,6 +318,7 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
 
         rows.append(
             {
+                "tour": route,
                 "deterministic_route": format_tour(route),
                 "uncertain_route": format_tour(route) if in_avg else "Not found",
                 "deterministic_cost": _format_scalar_value(det_optimal_cost),
@@ -334,6 +335,7 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
 
         rows.append(
             {
+                "tour": route,
                 "deterministic_route": "Not found",
                 "uncertain_route": format_tour(route),
                 "deterministic_cost": "Not found",
@@ -357,28 +359,73 @@ def _build_route_equivalency_rows(det_optimal_tours, avg_tours, det_matrix, avg_
 
 
 def _format_route_equivalency_table(
-    rows, max_equivalency_table_rows=10, show_cost_chain: bool = False
+    rows,
+    max_equivalency_table_rows=10,
+    show_cost_chain: bool = False,
+    model_rows=None,
+    model_best_tour=None,
+    expected_matrix=None,
 ):
-    """Render the route comparison table as a polished aligned block."""
+    """Render the route comparison table as a polished aligned block.
+
+    Parameters
+    ----------
+    rows : list[dict]
+        DP equivalency rows produced by ``_build_route_equivalency_rows``.
+    model_rows : list[dict] or None
+        Optional rows describing trained-model evaluations to append at the
+        bottom of the table. Each dict may contain: ``row_label``,
+        ``deterministic_route``, ``uncertain_route``, ``model_route``,
+        ``deterministic_cost``, ``uncertain_cost``, ``model_cost``,
+        ``extra_cost``, ``model_mean``, ``model_std``,
+        ``deterministic_individual_route_costs``,
+        ``uncertain_individual_route_costs``, ``mod_route_costs``.
+    model_best_tour : list[int] or None
+        Best tour the trained model produced (lowest cost on
+        ``expected_matrix``). When supplied together with ``expected_matrix``,
+        every row's ``Extra cost`` cell is recomputed as
+        ``cost(row_tour, expected_matrix) - cost(model_best_tour, expected_matrix)``.
+    expected_matrix : np.ndarray or None
+        Matrix used as the reference for the recomputed ``Extra cost``.
+    """
     headers = [
         "row",
         "Det Route",
         "Unc Route",
+        "Model Route",
         "Det Cost",
         "Unc Cost",
+        "Model Cost",
         "Extra cost if followed the det route",
-        "Mean",
-        "Std",
+        "Model Mean",
+        "Model Std",
     ]
     if show_cost_chain:
         headers.extend(
             [
                 "Det Route Costs",
                 "Unc Route Costs",
+                "Mod Route Costs",
             ]
         )
 
     display_rows = rows[:max_equivalency_table_rows]
+
+    extra_baseline = None
+    if model_best_tour is not None and expected_matrix is not None:
+        extra_baseline = _tour_cost_value(expected_matrix, model_best_tour)
+
+    def _row_extra_cost(row, fallback):
+        if extra_baseline is None:
+            return fallback
+        tour = row.get("tour")
+        if tour is None:
+            return fallback
+        try:
+            value = _tour_cost_value(expected_matrix, tour) - extra_baseline
+        except Exception:
+            return fallback
+        return _format_scalar_value(value)
 
     def _wrap_header_text(text, max_width):
         """Wrap header text without changing its characters."""
@@ -403,24 +450,52 @@ def _format_route_equivalency_table(
 
     table_rows = []
     for idx, row in enumerate(display_rows, start=1):
+        extra_str = _row_extra_cost(row, row["extra_cost"])
         row_cells = [
             str(idx),
             row["deterministic_route"],
             row["uncertain_route"],
+            "",  # Model Route (filled only for appended model rows)
             row["deterministic_cost"],
             row["uncertain_cost"],
-            row["extra_cost"],
-            # Mean/Std concept for the uncertainty cost distribution.
-            # In the current experiment we only have a single uncertain run,
-            # so std is 0.
-            row["uncertain_cost"],
-            "0",
+            "",  # Model Cost
+            extra_str,
+            "",  # Model Mean (model-only column)
+            "",  # Model Std (model-only column)
         ]
         if show_cost_chain:
             row_cells.extend(
                 [
                     row["deterministic_individual_route_costs"],
                     row["uncertain_individual_route_costs"],
+                    "",  # Mod Route Costs (filled only for appended model rows)
+                ]
+            )
+        table_rows.append(row_cells)
+
+    appended_model_rows = list(model_rows) if model_rows else []
+    for m_idx, m_row in enumerate(appended_model_rows):
+        row_label = m_row.get("row_label", f"M{m_idx + 1}")
+        extra_default = m_row.get("extra_cost", "")
+        extra_str = _row_extra_cost(m_row, extra_default)
+        row_cells = [
+            str(row_label),
+            m_row.get("deterministic_route", "Not found"),
+            m_row.get("uncertain_route", "Not found"),
+            m_row.get("model_route", ""),
+            m_row.get("deterministic_cost", ""),
+            m_row.get("uncertain_cost", ""),
+            m_row.get("model_cost", ""),
+            extra_str,
+            m_row.get("model_mean", ""),
+            m_row.get("model_std", ""),
+        ]
+        if show_cost_chain:
+            row_cells.extend(
+                [
+                    m_row.get("deterministic_individual_route_costs", ""),
+                    m_row.get("uncertain_individual_route_costs", ""),
+                    m_row.get("mod_route_costs", ""),
                 ]
             )
         table_rows.append(row_cells)
@@ -430,7 +505,7 @@ def _format_route_equivalency_table(
         data_width = max((len(row[col_idx]) for row in table_rows), default=0)
         widths.append(max(1, data_width))
 
-    align_right = {0, 3, 4, 5, 6, 7}
+    align_right = {0, 4, 5, 6, 7, 8, 9}
 
     def _render_cell(text, col_idx):
         if col_idx in align_right:
@@ -473,9 +548,13 @@ def _format_route_equivalency_table(
             rendered_headers.append(f"{text:^{widths[col_idx]}}")
         lines.append(" | ".join(rendered_headers))
 
-    lines.append("-+-".join("-" * widths[i] for i in range(len(headers))))
+    separator_line = "-+-".join("-" * widths[i] for i in range(len(headers)))
+    lines.append(separator_line)
 
-    for row in table_rows:
+    dp_row_count = len(display_rows)
+    for row_idx, row in enumerate(table_rows):
+        if appended_model_rows and row_idx == dp_row_count:
+            lines.append(separator_line)
         lines.append(" | ".join(_render_cell(row[i], i) for i in range(len(headers))))
 
     if len(rows) > max_equivalency_table_rows:
@@ -497,6 +576,7 @@ def _print_trial_summary(
     avg_matrix,
     avg_opt_cost,
     max_equivalency_table_rows=10,
+    print_equivalency_table=True,
 ):
     """Print the compact post-preview summary requested by the experiment output."""
     print(f"#Trial repetitions = {n_repetitions}")
@@ -507,6 +587,8 @@ def _print_trial_summary(
     print(f"  Optimal Deterministic tour cost: {det_optimal_cost:.2f}")
     print(f"  Optimal Uncertain     tour cost: {avg_cost:.2f}")
     print()
+    if not print_equivalency_table:
+        return
     print("  Deterministic and Uncertain routes equivalency table:")
     print()
     for line in _format_route_equivalency_table(
@@ -531,6 +613,7 @@ def run_single_DP_experiment(
     seed=None,
     return_tables=False,
     print_report=True,
+    print_equivalency_table=True,
 ):
     """|Immutable| Run DP on one deterministic baseline and one uncertain instance.
 
@@ -640,6 +723,7 @@ def run_single_DP_experiment(
             avg_matrix=avg_matrix_for_report,
             avg_opt_cost=unc_cost,
             max_equivalency_table_rows=max_equivalency_table_rows,
+            print_equivalency_table=print_equivalency_table,
         )
 
         result = {
@@ -655,6 +739,14 @@ def run_single_DP_experiment(
                 "dp_table_mean": env.DP_Table if env.DP_Table is not None else np.array([]),
                 "dp_table_var": np.zeros_like(env.DP_Table) if env.DP_Table is not None else np.array([]),
                 "repetitions": [{"seed": effective_seed}],
+            },
+            "equivalency_data": {
+                "det_optimal_tours": [list(t) for t in det_optimal_tours],
+                "avg_tours": [list(t) for t in unc_tours],
+                "det_matrix": np.asarray(det_matrix_for_report, dtype=float),
+                "avg_matrix": np.asarray(avg_matrix_for_report, dtype=float),
+                "avg_opt_cost": float(unc_cost) if unc_cost is not None else float("inf"),
+                "max_equivalency_table_rows": int(max_equivalency_table_rows),
             },
         }
 

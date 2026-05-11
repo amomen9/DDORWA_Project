@@ -23,7 +23,12 @@ from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from mylibrary import format_tour
 from mylibrary import generate_random_potential_uncertainty_matrix, generate_random_duration_matrix
-from TSP_solve_classic_DP import run_single_DP_experiment
+from TSP_solve_classic_DP import (
+    _build_route_equivalency_rows,
+    _format_route_equivalency_table,
+    run_single_DP_experiment,
+)
+from TSP_use_trained_model import evaluate_trained_model_on_matrices, fill_dp_route_match
 
 
 
@@ -123,8 +128,9 @@ def Test_TSP():
         method="bottom_up",
         max_optimal_tours=50,
         max_equivalency_table_rows=100,
-        seed=None
-    )    
+        seed=None,
+        print_equivalency_table=False,
+    )
     env.destroy_state_table()  # Free up memory used by the DP table (not needed for policy-based training)
     dp_env = copy.deepcopy(env)
     env=None  # Free up memory used by the original env
@@ -150,7 +156,11 @@ def Test_TSP():
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Algorithm selection
-        "baseline_model": "A2C"          # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.   
+        "baseline_model": "A2C",         # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
+        # Trained-model evaluation (appended to the DP equivalency table)
+        "n_use_trained_model": 10,                  # Episodes per matrix loop (det / expected / stochastic).
+        "action_selection_method": "argmax",        # "argmax" (greedy) or "sample" (categorical sampling).
+        "trained_model_reseed_seed": 12345,         # Seed passed to dp_env.reseed_noise() before the stochastic-matrix loop.
     }
     ################[ End Global Parameters ]################
 
@@ -295,6 +305,70 @@ def Test_TSP():
         dqn_config=dqn_config,
     )
     print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean-dp_env.expected_stochastic_duration_matrix, "\n\n")
+
+    # ─── Evaluate the trained baseline model and append rows to the DP equivalency table ───
+    _baseline_for_eval = global_config.get("baseline_model")
+    _baseline_upper_for_eval = str(_baseline_for_eval).upper() if _baseline_for_eval else None
+    if (
+        result is not None
+        and _baseline_upper_for_eval
+        and _baseline_upper_for_eval not in {"NONE", "DQN"}
+    ):
+        algo_cfg_lookup = {
+            "REINFORCE": reinforce_config,
+            "AC": ac_config,
+            "A2C": a2c_config,
+        }
+        algo_cfg_for_eval = algo_cfg_lookup.get(_baseline_upper_for_eval) or {}
+        actor_hidden_nn_cfg = algo_cfg_for_eval.get("actor_hidden_nn", [[64, 64]])
+        # Sweep configs hold a list of architectures; pick the first one (single setting).
+        if isinstance(actor_hidden_nn_cfg, (list, tuple)) and len(actor_hidden_nn_cfg) > 0 and isinstance(actor_hidden_nn_cfg[0], (list, tuple, np.ndarray)):
+            actor_hidden_nn_eval = actor_hidden_nn_cfg[0]
+        else:
+            actor_hidden_nn_eval = actor_hidden_nn_cfg
+
+        n_use_trained_model = int(global_config.get("n_use_trained_model", 10))
+        action_selection_method = str(global_config.get("action_selection_method", "argmax"))
+        reseed_seed = global_config.get("trained_model_reseed_seed", None)
+
+        model_rows, model_best_tour, eval_summary = evaluate_trained_model_on_matrices(
+            dp_env=dp_env,
+            algo_name=_baseline_upper_for_eval,
+            actor_hidden_nn=actor_hidden_nn_eval,
+            n_use_trained_model=n_use_trained_model,
+            action_selection_method=action_selection_method,
+            reseed_seed=reseed_seed,
+        )
+
+        ed = result["equivalency_data"]
+        fill_dp_route_match(model_rows, ed["det_optimal_tours"], ed["avg_tours"])
+
+        dp_rows = _build_route_equivalency_rows(
+            ed["det_optimal_tours"],
+            ed["avg_tours"],
+            ed["det_matrix"],
+            ed["avg_matrix"],
+            ed["avg_opt_cost"],
+        )
+
+        print(f"\n{'=' * 80}")
+        print(
+            f"  Equivalency table with appended {_baseline_upper_for_eval} model evaluations "
+            f"(n_use_trained_model={n_use_trained_model}, action_selection_method='{action_selection_method}')"
+        )
+        print(f"{'=' * 80}")
+        for label, mean, std, n_valid in eval_summary:
+            print(f"  {label}: mean={mean:.4f}, std={std:.4f}, valid_episodes={n_valid}/{n_use_trained_model}")
+        print()
+        for line in _format_route_equivalency_table(
+            dp_rows,
+            max_equivalency_table_rows=ed.get("max_equivalency_table_rows", 100),
+            show_cost_chain=True,
+            model_rows=model_rows,
+            model_best_tour=model_best_tour,
+            expected_matrix=ed["avg_matrix"],
+        ):
+            print(line)
 
 if __name__ == "__main__":
     Test_TSP()

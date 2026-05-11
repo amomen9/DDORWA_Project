@@ -1196,4 +1196,25 @@ def _run_single_repetition(
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
+    # Persist the trained actor so the DP-side evaluation script can replay it
+    # against the deterministic / expected / stochastic duration matrices.
+    _algo_ckpt_dir = {
+        "REINFORCE": "REINFORCE",
+        "ac": "AC",
+        "a2c": "A2C",
+    }.get(policy_based_method)
+    if _algo_ckpt_dir is not None:
+        ckpt_dir = os.path.join("Checkpoints", "TSP", _algo_ckpt_dir)
+        os.makedirs(ckpt_dir, exist_ok=True)
+        torch.save(
+            {
+                "state_dict": agent.actor.state_dict(),
+                "actor_hidden_nn": np.asarray(actor_hidden_nn, dtype=np.int32).tolist(),
+                "n_actions": int(getattr(agent, "n_actions", env.n_actions)),
+                "run_seed": int(run_seed),
+                "rep_index": int(rep_index),
+            },
+            os.path.join(ckpt_dir, f"actor_rep{rep_index}.pt"),
+        )
+
     return rep_returns, rep_timesteps
