@@ -6,6 +6,7 @@ Leiden University, The Netherlands
 By Thomas Moerland
 """
 
+import os
 from functions import run_selected_experiments
 
 
@@ -15,6 +16,7 @@ def experiment():
 
     #################[ Global Parameters ]################
     global_config = {
+        "UNUSED_CPU_CORES": 2,                # Number of CPU cores to leave free (not used for training). Default: 2.
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
         "n_repetitions": 5,                 # Default: 5
@@ -145,6 +147,7 @@ def experiment():
     if include_DQN_in_training:
         experiments.append("DQN")
 
+    os.environ["UNUSED_CPU_CORES"] = str(int(global_config.get("UNUSED_CPU_CORES", 2)))
     run_selected_experiments(
         experiments,
         global_config=global_config,

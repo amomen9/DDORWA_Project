@@ -10,7 +10,6 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import os
-from scipy.signal import savgol_filter
 # Import Environment lazily inside __main__ to avoid circular imports during
 # multiprocessing worker startup.
 # from statsmodels.nonparametric.kernel_regression import KernelReg
@@ -105,7 +104,9 @@ def smooth(y, window, poly=2):
     '''
     y: vector to be smoothed 
     window: size of the smoothing window '''
-    return savgol_filter(y,window,poly)
+    # Lazy import so multiprocessing workers don't import SciPy DLLs at startup
+    from scipy.signal import savgol_filter
+    return savgol_filter(y, window, poly)
 
 ### One suggested simplest policy {eps, 1-eps} is below, however, I implement the one that was mentioned in the assignment instead.
 #def egreedy(Qa_s, eps):

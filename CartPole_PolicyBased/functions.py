@@ -451,8 +451,10 @@ def run_selected_experiments(
     # ── Pass 2: run all pending settings (not found in disk data) in one parallel pool ──
     if pending_settings:
         cpu_count = os.cpu_count() or 1
+        unused_cores = max(0, int(os.environ.get("UNUSED_CPU_CORES", 2)))
+        available_workers = max(1, cpu_count - unused_cores)
         total_tasks = len(pending_settings) * n_repetitions
-        max_workers = min(total_tasks, cpu_count)
+        max_workers = min(total_tasks, available_workers)
         print(f"CPU cores available: {cpu_count}. "
               f"Total tasks: {total_tasks} "
               f"({len(pending_settings)} setting(s) × {n_repetitions} rep(s)). "
@@ -729,7 +731,10 @@ def average_over_repetitions(
     returns_over_repetitions = []
     timesteps = None
 
-    parallel_workers = max(1, min(n_repetitions, os.cpu_count() or 1))
+    cpu_count = os.cpu_count() or 1
+    unused_cores = max(0, int(os.environ.get("UNUSED_CPU_CORES", 2)))
+    available_workers = max(1, cpu_count - unused_cores)
+    parallel_workers = max(1, min(n_repetitions, available_workers))
     use_parallel = parallel_workers > 1 and n_repetitions > 1
 
     if use_parallel:

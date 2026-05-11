@@ -10,7 +10,8 @@ from TSP_AC_Agent import TSP_AC_Agent
 
 def run_TSP_ac(agent, env, n_timesteps=200000, eval_interval=250,
                enable_progress_bar=True, progress_bar_desc="TSP AC Steps",
-               progress_bar_position=None, shared_step_counter=None):
+               progress_bar_position=None, shared_step_counter=None,
+               reseed_noise_seed=None):
     """Actor-Critic step-based training loop for the TSP DP_Table environment.
 
     Episodes run to natural termination (all cities visited). After each
@@ -20,7 +21,8 @@ def run_TSP_ac(agent, env, n_timesteps=200000, eval_interval=250,
     -------
     (eval_returns, eval_timesteps) : np.ndarray, np.ndarray
     """
-    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
+    if reseed_noise_seed is not None:
+        env.reseed_noise(reseed_noise_seed)  # Deterministic reseed when caller provides a seed
     states, log_probs, rewards = [], [], []
 
     state, _ = env.reset()
@@ -83,4 +85,3 @@ def run_TSP_ac(agent, env, n_timesteps=200000, eval_interval=250,
         env.close()
 
     return np.asarray(eval_return, dtype=np.float32), np.asarray(eval_timestep, dtype=np.int32)
-

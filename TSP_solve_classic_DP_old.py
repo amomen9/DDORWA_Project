@@ -346,8 +346,8 @@ def _format_route_equivalency_table(
         "Det Cost",
         "Unc Cost",
         "Extra cost if followed the det route",
-        "Det Individual Route Costs",
-        "Unc Individual Route Costs",
+        "Det Route Costs",
+        "Unc Route Costs",
     ]
     display_rows = rows[:max_equivalency_table_rows]
 

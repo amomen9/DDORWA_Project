@@ -13,6 +13,7 @@ import time
 import tracemalloc
 import numpy as np
 from functions import run_selected_experiments
+import copy
     
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
 if _reconfigure is not None:
@@ -98,7 +99,7 @@ def Test_TSP():
             duration_matrix=generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
             potential_uncertainty_matrix=None,
             uncertain_routes=[(1, 2),(1, 3),(1, 4)],
-            uncertainty_scale=0.3,
+            uncertainty_scale=0.01,  # Relative scale of uncertainty to expected durations (e.g., 0.1 for 10% noise)
             uncertainty_symmetric=True,
             initialize_dp_table=True, # "noise_matrix" to initialize the model with a noise matrix, "dp-table" to initialize with a DP table, or None/False to skip model initialization.
             initialize_noise=False,
@@ -123,12 +124,15 @@ def Test_TSP():
         max_optimal_tours=50,
         max_equivalency_table_rows=100,
         seed=None
-    )
+    )    
+    env.destroy_state_table()  # Free up memory used by the DP table (not needed for policy-based training)
+    dp_env = copy.deepcopy(env)
+    env=None  # Free up memory used by the original env
     
-
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 16,                 # Default: 5
+        "n_repetitions": 10,                 # Default: 5
+        "UNUSED_CPU_CORES": 2,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
@@ -140,10 +144,10 @@ def Test_TSP():
         "animation_plot": False,            # Show CartPole animation at the end.
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
-        "Environment": env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 200000,              # Total number of training timesteps. Default: 1000000.
+        "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
+        "n_timesteps": 100000,              # Total number of training timesteps. Default: 1000000.
         "eval_interval": 250,
-        "max_episode_length": env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
+        "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Algorithm selection
         "baseline_model": "A2C"          # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.   
@@ -189,7 +193,7 @@ def Test_TSP():
     # ------------- Algorithm Type: A2C hyperparameters (optimal) ----
     include_A2C_in_training = False
     a2c_config = {
-        "gamma": [0.99],                # list of discount factors to sweep
+        "gamma": [1],                # list of discount factors to sweep
         "actor_lr": [0.0004],          # policy learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
@@ -282,7 +286,7 @@ def Test_TSP():
     if include_DQN_in_training:
         experiments.append("DQN")
 
-    run_selected_experiments(
+    stochastic_duration_matrix_mean = run_selected_experiments(
         experiments,
         global_config=global_config,
         reinforce_config=reinforce_config,
@@ -290,8 +294,7 @@ def Test_TSP():
         a2c_config=a2c_config,
         dqn_config=dqn_config,
     )
+    print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean-dp_env.expected_stochastic_duration_matrix, "\n\n")
 
 if __name__ == "__main__":
     Test_TSP()
-
-    

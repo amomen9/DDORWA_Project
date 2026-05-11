@@ -11,6 +11,9 @@ def stochasticity_distribution_sampler(lower_bound=0, upper_bound = 1, distribut
     
     if seed is not None:
         random.seed(seed)
+    else:
+        random.seed()
+        
     if distribution_type == "uniform":
         return random.uniform(lower_bound, upper_bound)
     elif distribution_type == "normal":
@@ -27,6 +30,9 @@ def generate_random_duration_matrix(n, min_durn=1, max_durn=100, symmetric=True,
     """Generate a random duration matrix for n cities."""
     if seed is not None:
         random.seed(seed)
+    else:
+        random.seed()
+        
     duration_matrix = [[0] * n for _ in range(n)]
     for i in range(n):
         for j in range(i + 1, n):
@@ -65,6 +71,9 @@ def generate_random_potential_uncertainty_matrix(
     max_element = np.max(duration_matrix)
     if seed is not None:
         random.seed(seed)
+    else:
+        random.seed()
+        
     unc_matrix = np.zeros((n, n))
     for i in range(n):
         for j in range(i + 1, n):
@@ -112,6 +121,8 @@ def generate_dynamic_noise_matrix(
     n = len(potential_uncertainty_matrix)
     if seed is not None:
         random.seed(seed)
+    else:
+        random.seed()
 
     unc_matrix = np.zeros((n, n))
     for i in range(n):

@@ -14,7 +14,8 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
                 progress_bar_desc="TSP A2C Steps",
                 progress_bar_position=None,
                 shared_step_counter=None,
-                eval_n_episodes=1):
+                eval_n_episodes=1,
+                reseed_noise_seed=None):
     """A2C step-based training loop for the TSP DP_Table environment.
 
     Episodes terminate when all cities are visited; the agent then performs
@@ -24,10 +25,9 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
     not the last sampled training episode return (which can be much noisier
     and can bias algorithm comparisons).
     """
-    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
-    print("\n", env.duration_matrix[0], "\n")
-    print(env.expected_stochastic_duration_matrix[0] - env.duration_matrix[0], "\n")
-    print(env.effective_noise_matrix[0], "\n")
+    if reseed_noise_seed is not None:
+        env.reseed_noise(reseed_noise_seed)  # Deterministic reseed when caller provides a seed
+
     if truncation_step is None:
         truncation_step = int(env.n + 1)
 
@@ -117,5 +117,3 @@ def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,
         eval_write_idx += 1
 
     return eval_returns[:eval_write_idx], eval_timesteps[:eval_write_idx]
-
-

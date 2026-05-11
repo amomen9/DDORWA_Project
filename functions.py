@@ -251,6 +251,23 @@ def run_selected_experiments(
         f.write(f"Start the process at: {start_human}\n")
     print(f"Included experiments: {', '.join(experiments)}\n")
 
+    # Mean stochastic duration matrix across repetitions and policy-based algos.
+    # Note: stochastic_duration_matrix depends only on (duration_matrix, uncertainty, run_seed),
+    # not on the specific policy method. So averaging over algos adds no extra variation
+    # beyond averaging over the n_repetitions different reseed_noise seeds.
+    stochastic_duration_matrix_mean = None
+    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C"}}
+    if policy_algos and hasattr(env, "reseed_noise") and hasattr(env, "stochastic_duration_matrix"):
+        acc = None
+        for rep in range(n_repetitions):
+            run_seed = base_seed + rep
+            env.reseed_noise(run_seed)
+            mat = np.asarray(env.stochastic_duration_matrix, dtype=np.float32)
+            if acc is None:
+                acc = np.zeros_like(mat, dtype=np.float64)
+            acc += mat.astype(np.float64)
+        stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
+
     from facilitation_functions import (
         _build_a2c_jobs,
         _build_ac_jobs,
@@ -467,8 +484,12 @@ def run_selected_experiments(
     # ── Pass 2: run all pending settings (not found in disk data) in one parallel pool ──
     if pending_settings:
         cpu_count = os.cpu_count() or 1
+        available_workers = max(
+            1,
+            cpu_count - max(0, int(os.environ.get("UNUSED_CPU_CORES", 2))),
+        )
         total_tasks = len(pending_settings) * n_repetitions
-        max_workers = min(total_tasks, cpu_count)
+        max_workers = min(total_tasks, available_workers)
         print(f"CPU cores available: {cpu_count}. "
               f"Total tasks: {total_tasks} "
               f"({len(pending_settings)} setting(s) × {n_repetitions} rep(s)). "
@@ -823,6 +844,7 @@ def run_selected_experiments(
     with open("output.log", "w", encoding="utf-8") as f:
         f.write(f"Total execution time: {total_time:.3f} minutes\n")
     print(f"\nExperiment finished in {total_time:.3f} minutes.")
+    return stochastic_duration_matrix_mean
 
 
 
@@ -942,7 +964,10 @@ def average_over_repetitions(
     returns_over_repetitions = []
     timesteps = None
 
-    parallel_workers = max(1, min(n_repetitions, os.cpu_count() or 1))
+    cpu_count = os.cpu_count() or 1
+    unused_cores = max(0, int(os.environ.get("UNUSED_CPU_CORES", 2)))
+    available_workers = max(1, cpu_count - unused_cores)
+    parallel_workers = max(1, min(n_repetitions, available_workers))
     use_parallel = parallel_workers > 1 and n_repetitions > 1
 
     if use_parallel:
@@ -1116,6 +1141,7 @@ def _run_single_repetition(
             progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            reseed_noise_seed=run_seed,
         )
     elif policy_based_method == "ac":
         from TSP_AC_Agent import TSP_AC_Agent
@@ -1139,6 +1165,7 @@ def _run_single_repetition(
             progress_bar_desc=f"AC Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            reseed_noise_seed=run_seed,
         )
     elif policy_based_method == "a2c":
         from TSP_A2C_Agent import TSP_A2C_Agent
@@ -1164,6 +1191,7 @@ def _run_single_repetition(
             progress_bar_desc=f"A2C Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            reseed_noise_seed=run_seed,
         )
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")

@@ -52,7 +52,9 @@ class TSP_A2C_Agent(TSP_Policy_Based_Agent):
                 if dones[t + k]:
                     break
             else:
-                boot_idx = min(t + self.TN_step, episode_length - 1)
+                # n-step bootstrap should use V(s_{t+TN_step}), which corresponds to
+                # v_s_next[t+TN_step-1] because next_states[t] == s_{t+1}.
+                boot_idx = min(t + self.TN_step - 1, episode_length - 1)
                 ret += (self.gamma ** self.TN_step) * float(v_s_next[boot_idx].item())
             q_hat[t] = ret
         return q_hat

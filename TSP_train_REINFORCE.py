@@ -14,7 +14,8 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
                       progress_bar_desc="TSP REINFORCE Steps",
                       progress_bar_position=None,
                       shared_step_counter=None,
-                      eval_n_episodes=1):
+                      eval_n_episodes=1,
+                      reseed_noise_seed=None):
     """REINFORCE training loop for the TSP DP_Table environment.
 
     The episode terminates naturally when all cities have been visited
@@ -29,7 +30,8 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
         their corresponding global step indices.
     """
 
-    env.reseed_noise()  # Ensure env noise is different across repetitions when using the same base seed
+    if reseed_noise_seed is not None:
+        env.reseed_noise(reseed_noise_seed)  # Deterministic reseed when caller provides a seed
     if truncation_step is None:
         truncation_step = int(env.n + 1)
 
@@ -112,8 +114,3 @@ def run_TSP_reinforce(agent, env, n_timesteps=200000, eval_interval=250,
         env.close()
 
     return eval_returns[:eval_write_idx], eval_timesteps[:eval_write_idx]
-
-
-
-
-

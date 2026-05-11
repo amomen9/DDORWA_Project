@@ -114,7 +114,7 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
             returns[t] = G
         return returns
 
-    def evaluate(self, n_eval_episodes=10):
+    def evaluate(self, n_eval_episodes=10, print_details=False):
         """Evaluate current policy greedily (argmax over masked logits) on the env."""
         total_returns = []
         for _ in range(n_eval_episodes):

@@ -151,7 +151,8 @@ def experiment():
     n_tn_step_combos = sum(n_target_steps if bool(tn) else 1 for tn in TN_active)
     n_er_combos = len(er_batch_sizes) * len(er_sample_train_frequencies) * len(ER_active)
     total_trial_runs = n_repetitions * n_learning_rates * n_tn_step_combos * n_er_combos * n_architectures * runs_per_combo
-    parallel_workers = max(1, min(total_trial_runs, os.cpu_count() or 1))
+    available_workers = max(1, (os.cpu_count() or 1) - 2)
+    parallel_workers = max(1, min(total_trial_runs, available_workers))
     trial_run_start = 0
 
     lr_txt = "-".join(_fmt(float(lr)) for lr in learning_rates)

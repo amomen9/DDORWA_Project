@@ -860,7 +860,8 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                 for r in range(n_repetitions):
                     step_counters[(sp, r)] = mgr.Value('i', 0)
 
-        max_workers = min(total_tasks, os.cpu_count() or 1)
+        available_workers = max(1, (os.cpu_count() or 1) - 2)
+        max_workers = min(total_tasks, available_workers)
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
             futures = {}
             for sp, (_, job) in enumerate(pending_settings):
@@ -990,7 +991,7 @@ def _run_dqn_repetitions(job_kwargs: dict[str, Any]):
     kw.pop("n_timesteps", None)
 
     rep_outputs: list[tuple[np.ndarray, np.ndarray] | None] = [None for _ in range(n_repetitions)]
-    parallel_workers = max(1, min(n_repetitions, os.cpu_count() or 1))
+    parallel_workers = max(1, min(n_repetitions, available_workers))
 
     if parallel_workers > 1 and n_repetitions > 1:
         with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
