@@ -97,7 +97,7 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 200
+    n_cities = 5
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -137,7 +137,7 @@ def Test_TSP():
     
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 5,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
+        "n_repetitions": 1,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
         "UNUSED_CPU_CORES": 2,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
@@ -151,7 +151,7 @@ def Test_TSP():
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 50000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 500000,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Policy
@@ -169,11 +169,11 @@ def Test_TSP():
 
     ###############[ Training hyperparameters ]##############
     # ------------- Algorithm Type: REINFORCE hyperparameters (optimal) ----
-    include_REINFORCE_in_training = False
+    include_REINFORCE_in_training = True
     reinforce_config = {
         "gamma": [0.99],                # list of discount factors to sweep
         "actor_lr": [0.001],            # actor learning rate(s) to sweep
-        "actor_hidden_nn": [[32, 32]],   # list of NN architectures to sweep
+        "actor_hidden_nn": [[64, 64]], #[[32, 32]],   # list of NN architectures to sweep
         "legend_parameters": {          # [plot label, show flag]
             "gamma": [r"$\gamma$: ", True],
             "actor_lr": [r"Actor $\alpha:$ ", True],
