@@ -396,6 +396,14 @@ def run_selected_experiments(
 
     # ── Prepare one plot per smoothing window ──
     title_tag = " + ".join(experiments)
+
+    n_cities = getattr(env, "n_cities", None)
+    if n_cities is None:
+        n_cities = getattr(env, "n", None)
+    if n_cities is None:
+        raise AttributeError("Environment must expose 'n_cities' (or 'n') for plot titles.")
+    n_cities = int(n_cities)
+
     plot_configs = []
     for window in plot_smoothing_windows:
         window = int(window)
@@ -412,9 +420,9 @@ def run_selected_experiments(
             benchmark_returns = None
             pc_benchmark_steps = None
         if is_not_smoothed:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} - not smoothed plot")
+            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - not smoothed plot")
         else:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} - smoothed plot")
+            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - smoothed plot")
         if plot_as_cost:
             plot_obj.ax.set_ylabel("Total cost")
         plot_configs.append({

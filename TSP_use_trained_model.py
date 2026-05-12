@@ -150,8 +150,45 @@ def evaluate_trained_model_on_matrices(
             "Run training first to produce actor_rep*.pt files."
         )
 
-    n_actions = int(dp_env.n_actions)
-    actors = [_load_actor(p, actor_hidden_nn, n_actions) for p in ckpt_paths]
+    expected_n_actions = int(dp_env.n_actions)
+    actors: list[torch.nn.Module] = []
+    skipped_ckpts: list[tuple[str, int]] = []
+
+    # Load only actors whose action space matches the current dp_env.
+    # This prevents a common failure mode: evaluating a checkpoint trained
+    # for a different TSP size than the env used for evaluation.
+    for p in ckpt_paths:
+        payload = torch.load(p, map_location="cpu", weights_only=False)
+        ckpt_n_actions = int(payload.get("n_actions", expected_n_actions))
+        if ckpt_n_actions != expected_n_actions:
+            skipped_ckpts.append((p, ckpt_n_actions))
+            continue
+
+        ckpt_actor_hidden_nn = payload.get("actor_hidden_nn", actor_hidden_nn)
+        actor = Policy_NN(
+            nn_hidden_layer_widths=np.asarray(ckpt_actor_hidden_nn, dtype=np.int32),
+            output_size=expected_n_actions,
+        )
+        actor.load_state_dict(payload["state_dict"])
+        actor.eval()
+        actors.append(actor)
+
+    if not actors:
+        distinct = sorted({n for _, n in skipped_ckpts})
+        skipped_preview = ", ".join(f"{os.path.basename(p)}(n_actions={n})" for p, n in skipped_ckpts[:5])
+        raise ValueError(
+            "No actor checkpoints match the current environment action space. "
+            f"dp_env.n={dp_env.n}, dp_env.n_actions={expected_n_actions}. "
+            f"Checkpoint action-space sizes found: {distinct}. "
+            f"Skipped (preview): {skipped_preview}"
+        )
+
+    if skipped_ckpts:
+        skipped_preview = ", ".join(f"{os.path.basename(p)}(n_actions={n})" for p, n in skipped_ckpts[:5])
+        print(
+            f"[evaluate] Skipping {len(skipped_ckpts)} checkpoint(s) due to action-space mismatch. "
+            f"dp_env.n_actions={expected_n_actions}. Skipped preview: {skipped_preview}"
+        )
 
     duration_matrix = np.asarray(dp_env.duration_matrix, dtype=float)
     expected_matrix = np.asarray(dp_env.expected_stochastic_duration_matrix, dtype=float)

@@ -237,15 +237,15 @@ def Test_TSP():
         "target_entropy_ratio": [0.98],#[0.98],       # target entropy ratio for alpha auto-tuning (must be <= 1.0)
         "tau": [0.005],                        # Polyak averaging coefficient for soft target updates (used when TN_step<=1)
         "legend_parameters": {                 # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", True],
+            "gamma": [r"$\gamma$: ", False],
             "actor_lr": [r"Actor $\alpha$: ", True],
-            "critic_lr": [r"Critic $\beta$: ", True],
+            "critic_lr": [r"Critic $\beta$: ", False],
             "actor_hidden_nn": [r"Actor NN: ", True],
-            "critic_hidden_nn": [r"Critic NN: ", True],
+            "critic_hidden_nn": [r"Critic NN: ", False],
             "TN_step": [r"TN Step: ", False],
             "alpha": [r"$\alpha_{ent}$: ", True],
             "alpha_lr": [r"$\alpha_{ent}$ lr: ", True],
-            "auto_tune_alpha": [r"Auto $\alpha$: ", True],
+            "auto_tune_alpha": [r"Auto $\alpha$: ", False],
             "target_entropy_ratio": [r"Target $H$ ratio: ", True],
             "tau": [r"$\tau$: ", False],
         },
