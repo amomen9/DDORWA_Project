@@ -21,6 +21,7 @@ from Helper import (
     LearningCurvePlot,
     smooth,
     _create_step_progress_bar,
+    clear_terminal_if_needed,
 )
 
 
@@ -183,12 +184,13 @@ class Policy_NN(nn.Module):
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
-    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "DQN"]. Case-insensitive. Must be one of these four.
+    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "SAC", "DQN"]. Case-insensitive. Must be one of these five.
     *,
     global_config=None,
     reinforce_config=None,
     ac_config=None,
     a2c_config=None,
+    sac_config=None,
     dqn_config=None,
 ):
     """Orchestrate training, data loading, and plotting for all selected experiments.
@@ -196,7 +198,7 @@ def run_selected_experiments(
     Parameters
     ----------
     experiments : list[str]
-        Algorithm names to run. Supported: "REINFORCE", "AC", "A2C", "DQN".
+        Algorithm names to run. Supported: "REINFORCE", "AC", "A2C", "SAC", "DQN".
     global_config : dict
         Global/shared parameters (benchmark, plotting, environment, seed).
     reinforce_config : dict or None
@@ -205,6 +207,8 @@ def run_selected_experiments(
         AC-specific hyperparameters. Required when "AC" in experiments.
     a2c_config : dict or None
         A2C-specific hyperparameters. Required when "A2C" in experiments.
+    sac_config : dict or None
+        SAC-specific hyperparameters. Required when "SAC" in experiments.
     dqn_config : dict or None
         DQN-specific hyperparameters. Required when "DQN" in experiments.
     """
@@ -262,7 +266,7 @@ def run_selected_experiments(
     # not on the specific policy method. So averaging over algos adds no extra variation
     # beyond averaging over the n_repetitions different reseed_noise seeds.
     stochastic_duration_matrix_mean = None
-    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C"}}
+    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C", "SAC"}}
     if policy_algos and hasattr(env, "reseed_noise") and hasattr(env, "stochastic_duration_matrix"):
         acc = None
         for rep in range(n_repetitions):
@@ -280,6 +284,7 @@ def run_selected_experiments(
         _build_algo_filename,
         _build_dqn_jobs,
         _build_reinforce_jobs,
+        _build_sac_jobs,
         _load_all_excel_curves,
         _load_results_from_excel,
         _run_pending_parallel,
@@ -304,6 +309,7 @@ def run_selected_experiments(
         "REINFORCE": reinforce_config,
         "AC": ac_config,
         "A2C": a2c_config,
+        "SAC": sac_config,
         "DQN": dqn_config,
     }
     all_setting_jobs = []
@@ -337,6 +343,17 @@ def run_selected_experiments(
                 raise ValueError("a2c_config dict is required when A2C is included.")
             jobs = _build_a2c_jobs(
                 algo_config=a2c_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        elif algo_upper == "SAC":
+            if sac_config is None:
+                raise ValueError("sac_config dict is required when SAC is included.")
+            jobs = _build_sac_jobs(
+                algo_config=sac_config,
                 n_repetitions=n_repetitions,
                 n_timesteps=n_timesteps,
                 eval_interval=eval_interval,
@@ -1061,6 +1078,7 @@ def average_over_repetitions(
             if timesteps is None:
                 timesteps = np.asarray(rep_timesteps, dtype=np.int32)
 
+    clear_terminal_if_needed()
     min_length = min(len(rep_returns) for rep_returns in returns_over_repetitions)
     returns_over_repetitions = [
         np.asarray(rep_returns[:min_length], dtype=np.float32)
@@ -1104,6 +1122,11 @@ def _run_single_repetition(
     n_agent_state_elements=4,   # not currently used - all TSP agents use the same state representation, but this is here for future flexibility if we want to experiment with different state representations that may require more/less input features to the policy network
     n_actions=2,
     TN_step=10,
+    alpha=0.2,
+    alpha_lr=0.001,
+    auto_tune_alpha=True,
+    target_entropy_ratio=0.98,
+    tau=0.005,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
 
@@ -1189,6 +1212,37 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
         )
+    elif policy_based_method == "sac":
+        from TSP_SAC_Agent import TSP_SAC_Agent
+        from TSP_train_SAC import run_TSP_sac
+
+        env_rep_SAC = copy.deepcopy(env)
+        agent = TSP_SAC_Agent(
+            env_rep_SAC,
+            actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
+            actor_lr=actor_lr,
+            critic_lr=critic_lr,
+            gamma=gamma,
+            TN_step=TN_step,
+            alpha=alpha,
+            alpha_lr=alpha_lr,
+            auto_tune_alpha=auto_tune_alpha,
+            target_entropy_ratio=target_entropy_ratio,
+            tau=tau,
+        )
+        rep_returns, rep_timesteps = run_TSP_sac(
+            agent,
+            env_rep_SAC,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            truncation_step=max_episode_length,
+            enable_progress_bar=enable_progress_bar,
+            progress_bar_desc=f"SAC Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
+            shared_step_counter=shared_step_counter,
+            reseed_noise_seed=run_seed,
+        )
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
@@ -1198,6 +1252,7 @@ def _run_single_repetition(
         "REINFORCE": "REINFORCE",
         "ac": "AC",
         "a2c": "A2C",
+        "sac": "SAC",
     }.get(policy_based_method)
     if _algo_ckpt_dir is not None:
         ckpt_dir = os.path.join("Checkpoints", "TSP", _algo_ckpt_dir)

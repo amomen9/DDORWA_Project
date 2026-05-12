@@ -97,14 +97,14 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 6
+    n_cities = 200
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
             duration_matrix=generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
             potential_uncertainty_matrix=None,
             uncertain_routes=[(1, 2),(1, 3),(1, 4)],
-            uncertainty_scale=0.01,  # Relative scale of uncertainty to expected durations (e.g., 0.1 for 10% noise)
+            uncertainty_scale=0.0,  # Relative scale of uncertainty to expected durations (e.g., 0.1 for 10% noise)
             uncertainty_symmetric=True,
             initialize_dp_table=True, # "noise_matrix" to initialize the model with a noise matrix, "dp-table" to initialize with a DP table, or None/False to skip model initialization.
             initialize_noise=False,
@@ -137,7 +137,7 @@ def Test_TSP():
     
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 10,                 # Default: 5
+        "n_repetitions": 5,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
         "UNUSED_CPU_CORES": 2,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
@@ -151,13 +151,15 @@ def Test_TSP():
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 40000,              # Total number of training timesteps. Default: 1000000.
-        "eval_interval": 250,
+        "n_timesteps": 50000,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
+        # Policy
+        "eval_interval": 250,
+        "eval_episodes": 3,                 # Number of episodes to run for evaluation at each eval_interval.
         # Algorithm selection
-        "baseline_model": "A2C",         # Choose one: "REINFORCE", "AC", "A2C", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
-        # Trained-model evaluation (appended to the DP equivalency table)
+        "baseline_model": "SAC",         # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
+        # Using trained-model parameters (appended the result to the DP equivalency table)
         "n_use_trained_model": 10,                  # Episode runs per matrix (det / expected / stochastic) loop.
         "action_selection_method": "sample",        # "argmax" (greedy) or "sample" (categorical sampling).
         "trained_model_reseed_seed": None,         # Seed passed to dp_env.reseed_noise() before the stochastic-matrix loop.
@@ -201,7 +203,7 @@ def Test_TSP():
     # ------------- End AC hyperparameters -----------
 
     # ------------- Algorithm Type: A2C hyperparameters (optimal) ----
-    include_A2C_in_training = False
+    include_A2C_in_training = True
     a2c_config = {
         "gamma": [1],                # list of discount factors to sweep
         "actor_lr": [0.00035],          # policy learning rate(s) to sweep
@@ -219,6 +221,36 @@ def Test_TSP():
         },
     }
     # ------------- End A2C hyperparameters -----------
+
+    # ------------- Algorithm Type: SAC hyperparameters (optimal) ----
+    include_SAC_in_training = True
+    sac_config = {
+        "gamma": [0.99],                       # list of discount factors to sweep
+        "actor_lr": [0.0003],                  # actor learning rate(s) to sweep
+        "actor_hidden_nn": [[64, 64],[128, 128]],         # list of NN architectures to sweep for policy network
+        "critic_lr": [0.0003],                 # critic learning rate(s) to sweep
+        "critic_hidden_nn": [[64, 64]], #[[128, 128]],      # list of NN architectures to sweep for Q-value network
+        "TN_step": [1], #[10],                       # target-network hard-sync period (in trajectories). TN_step<=1 ⇒ Polyak (soft) updates via tau.
+        "alpha": [1,5,0.2], #[0.2],                        # entropy temperature initial value
+        "alpha_lr": [0.05], #[3e-4], #[0.001],                   # learning rate for auto-tuned alpha
+        "auto_tune_alpha": [True],             # if True, alpha is learned with target entropy = ratio * log(n_actions)
+        "target_entropy_ratio": [0.98],#[0.98],       # target entropy ratio for alpha auto-tuning (must be <= 1.0)
+        "tau": [0.005],                        # Polyak averaging coefficient for soft target updates (used when TN_step<=1)
+        "legend_parameters": {                 # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", True],
+            "actor_lr": [r"Actor $\alpha$: ", True],
+            "critic_lr": [r"Critic $\beta$: ", True],
+            "actor_hidden_nn": [r"Actor NN: ", True],
+            "critic_hidden_nn": [r"Critic NN: ", True],
+            "TN_step": [r"TN Step: ", False],
+            "alpha": [r"$\alpha_{ent}$: ", True],
+            "alpha_lr": [r"$\alpha_{ent}$ lr: ", True],
+            "auto_tune_alpha": [r"Auto $\alpha$: ", True],
+            "target_entropy_ratio": [r"Target $H$ ratio: ", True],
+            "tau": [r"$\tau$: ", False],
+        },
+    }
+    # ------------- End SAC hyperparameters -----------
 
     # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
     # ------------- Algorithm: DQN hyperparameters (optimal) ----
@@ -278,12 +310,14 @@ def Test_TSP():
             include_AC_in_training = True
         elif _baseline_upper == "A2C":
             include_A2C_in_training = True
+        elif _baseline_upper == "SAC":
+            include_SAC_in_training = True
         elif _baseline_upper == "DQN":
             include_DQN_in_training = True
         elif _baseline_upper != "NONE":
             raise ValueError(
                 f"Unknown baseline_model '{_baseline_model}'. "
-                "Use one of: REINFORCE, AC, A2C, DQN, NONE (or None)."
+                "Use one of: REINFORCE, AC, A2C, SAC, DQN, NONE (or None)."
             )
 
     experiments = []
@@ -293,6 +327,8 @@ def Test_TSP():
         experiments.append("AC")
     if include_A2C_in_training:
         experiments.append("A2C")
+    if include_SAC_in_training:
+        experiments.append("SAC")
     if include_DQN_in_training:
         experiments.append("DQN")
 
@@ -302,6 +338,7 @@ def Test_TSP():
         reinforce_config=reinforce_config,
         ac_config=ac_config,
         a2c_config=a2c_config,
+        sac_config=sac_config,
         dqn_config=dqn_config,
     )
     print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean-dp_env.expected_stochastic_duration_matrix, "\n\n")
@@ -321,6 +358,7 @@ def Test_TSP():
             "REINFORCE": reinforce_config,
             "AC": ac_config,
             "A2C": a2c_config,
+            "SAC": sac_config,
         }
         algo_cfg_for_eval = algo_cfg_lookup.get(_baseline_upper_for_eval) or {}
         actor_hidden_nn_cfg = algo_cfg_for_eval.get("actor_hidden_nn", [[64, 64]])

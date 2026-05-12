@@ -27,6 +27,7 @@ from functions import (
     _load_benchmark_curve,
     average_over_repetitions,
 )
+from Helper import clear_terminal_if_needed
 
 
 # ── File / Excel utilities ────────────────────────────────────────────────────
@@ -635,6 +636,108 @@ def _build_a2c_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     return setting_jobs
 
 
+def _build_sac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
+                    max_episode_length, base_seed):
+    cfg = algo_config
+    gammas, actor_learning_rates, actor_architectures, legend = _parse_pg_config(cfg)
+    critic_learning_rates = np.atleast_1d(np.asarray(cfg.get("critic_lr", np.array([0.001])), dtype=np.float32))
+    raw_critic_nn = cfg.get("critic_hidden_nn", [[64, 64]])
+    if isinstance(raw_critic_nn, np.ndarray) and raw_critic_nn.ndim == 1:
+        critic_architectures = [raw_critic_nn]
+    elif isinstance(raw_critic_nn, list) and len(raw_critic_nn) > 0 and not isinstance(raw_critic_nn[0], (list, np.ndarray)):
+        critic_architectures = [np.asarray(raw_critic_nn, dtype=np.int32)]
+    else:
+        critic_architectures = [np.asarray(arch, dtype=np.int32) for arch in raw_critic_nn]
+    TN_steps = np.atleast_1d(np.asarray(cfg.get("TN_step", np.array([10])), dtype=np.int32))
+    alphas = np.atleast_1d(np.asarray(cfg.get("alpha", np.array([0.2])), dtype=np.float32))
+    alpha_lrs = np.atleast_1d(np.asarray(cfg.get("alpha_lr", np.array([0.001])), dtype=np.float32))
+    auto_tune_alphas = np.atleast_1d(np.asarray(cfg.get("auto_tune_alpha", np.array([True]))))
+    target_entropy_ratios = np.atleast_1d(np.asarray(cfg.get("target_entropy_ratio", np.array([0.98])), dtype=np.float32))
+    taus = np.atleast_1d(np.asarray(cfg.get("tau", np.array([0.005])), dtype=np.float32))
+
+    setting_jobs = []
+    for gamma_val in gammas:
+        gamma_val = float(gamma_val)
+        for actor_nn in actor_architectures:
+            actor_nn = np.asarray(actor_nn, dtype=np.int32)
+            for actor_lr_val in actor_learning_rates:
+                actor_lr_val = float(actor_lr_val)
+                for critic_nn in critic_architectures:
+                    critic_nn = np.asarray(critic_nn, dtype=np.int32)
+                    for critic_lr_val in critic_learning_rates:
+                        critic_lr_val = float(critic_lr_val)
+                        for tn_step in TN_steps:
+                            tn_step = int(tn_step)
+                            for alpha_val in alphas:
+                                alpha_val = float(alpha_val)
+                                for alpha_lr_val in alpha_lrs:
+                                    alpha_lr_val = float(alpha_lr_val)
+                                    for auto_tune_val in auto_tune_alphas:
+                                        auto_tune_bool = bool(auto_tune_val)
+                                        for target_entropy_ratio_val in target_entropy_ratios:
+                                            target_entropy_ratio_val = float(target_entropy_ratio_val)
+                                            for tau_val in taus:
+                                                tau_val = float(tau_val)
+                                                iter_cfg = {
+                                                    **cfg,
+                                                    "gamma": gamma_val,
+                                                    "actor_lr": actor_lr_val,
+                                                    "actor_hidden_nn": actor_nn,
+                                                    "critic_lr": critic_lr_val,
+                                                    "critic_hidden_nn": critic_nn,
+                                                    "TN_step": tn_step,
+                                                    "alpha": alpha_val,
+                                                    "alpha_lr": alpha_lr_val,
+                                                    "auto_tune_alpha": auto_tune_bool,
+                                                    "target_entropy_ratio": target_entropy_ratio_val,
+                                                    "tau": tau_val,
+                                                }
+                                                label_parts = ["SAC"] + _build_legend_parts(legend, iter_cfg)
+                                                curve_label = ", ".join(label_parts)
+                                                setting_jobs.append({
+                                                    "curve_label": curve_label,
+                                                    "method": "sac",
+                                                    "kwargs": dict(
+                                                        method="sac",
+                                                        n_repetitions=n_repetitions,
+                                                        n_timesteps=n_timesteps,
+                                                        eval_interval=eval_interval,
+                                                        max_episode_length=max_episode_length,
+                                                        actor_lr=actor_lr_val,
+                                                        critic_lr=critic_lr_val,
+                                                        gamma=gamma_val,
+                                                        actor_hidden_nn=actor_nn,
+                                                        critic_hidden_nn=critic_nn,
+                                                        TN_step=tn_step,
+                                                        alpha=alpha_val,
+                                                        alpha_lr=alpha_lr_val,
+                                                        auto_tune_alpha=auto_tune_bool,
+                                                        target_entropy_ratio=target_entropy_ratio_val,
+                                                        tau=tau_val,
+                                                        base_seed=base_seed,
+                                                        plot_smoothing_window=1,
+                                                    ),
+                                                    "hyperparams": {
+                                                        "n_repetitions": n_repetitions,
+                                                        "n_timesteps": n_timesteps,
+                                                        "eval_interval": eval_interval,
+                                                        "max_episode_length": max_episode_length,
+                                                        "actor_lr": actor_lr_val,
+                                                        "critic_lr": critic_lr_val,
+                                                        "gamma": gamma_val,
+                                                        "actor_hidden_nn": str(actor_nn.tolist()),
+                                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                                        "TN_step": tn_step,
+                                                        "alpha": alpha_val,
+                                                        "alpha_lr": alpha_lr_val,
+                                                        "auto_tune_alpha": auto_tune_bool,
+                                                        "target_entropy_ratio": target_entropy_ratio_val,
+                                                        "tau": tau_val,
+                                                    },
+                                                })
+    return setting_jobs
+
+
 def _build_dqn_jobs(*, dqn_config, n_repetitions, n_timesteps, eval_interval,
                     max_episode_length, base_seed):
     """Build setting_jobs for DQN using assignment2_repo infrastructure."""
@@ -898,6 +1001,11 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                             enable_progress_bar=False,
                             shared_step_counter=step_counters[(sp, r)],
                             TN_step=int(kw.get("TN_step", 10)),
+                            alpha=float(kw.get("alpha", 0.2)),
+                            alpha_lr=float(kw.get("alpha_lr", 0.001)),
+                            auto_tune_alpha=bool(kw.get("auto_tune_alpha", True)),
+                            target_entropy_ratio=float(kw.get("target_entropy_ratio", 0.98)),
+                            tau=float(kw.get("tau", 0.005)),
                         )
                     futures[future] = (sp, r)
 
@@ -939,6 +1047,7 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                 for pb in pbars.values():
                     pb.close()
                 print()
+                clear_terminal_if_needed()
 
     for sp, (global_idx, _) in enumerate(pending_settings):
         returns_list = [np.asarray(rep_results[(sp, r)][0], dtype=np.float32)

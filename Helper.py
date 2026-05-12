@@ -10,12 +10,47 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import os
+import sys
 from tqdm import tqdm
 from scipy.stats import t as t_dist
 from scipy.signal import savgol_filter
 # Import Environment lazily inside __main__ to avoid circular imports during
 # multiprocessing worker startup.
 # from statsmodels.nonparametric.kernel_regression import KernelReg
+
+
+def should_clear_terminal() -> bool:
+    """
+    Clear terminal only in interactive TTY sessions and unless explicitly disabled.
+
+    Set environment variable DISABLE_CLEAR_TQDM_ON_DONE=1 to turn it off.
+    Set environment variable CLEAR_TQDM_ON_DONE=1 to force it even if not a TTY.
+    """
+    if os.environ.get("DISABLE_CLEAR_TQDM_ON_DONE", "").strip() == "1":
+        return False
+    if os.environ.get("CLEAR_TQDM_ON_DONE", "").strip() == "1":
+        return True
+    try:
+        return bool(getattr(sys.stdout, "isatty", lambda: False)())
+    except Exception:
+        return False
+
+
+def clear_terminal_if_needed() -> None:
+    """Clear terminal output in a cross-platform way (Windows + ANSI)."""
+    if not should_clear_terminal():
+        return
+    try:
+        if os.name == "nt":
+            # Windows cmd/powershell compatible
+            os.system("cls")
+        else:
+            # ANSI: clear screen + move cursor to home
+            sys.stdout.write("\033[2J\033[H")
+            sys.stdout.flush()
+    except Exception:
+        # Never crash training due to terminal control.
+        pass
 
 
 def _create_step_progress_bar(total, desc, position=None, leave=True):
