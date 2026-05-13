@@ -1,289 +1,199 @@
 # Stochastic TSP with Random Traffic Delay
 
-This project studies an extended Travelling Salesman Problem (TSP) where travel time can contain random traffic delay. The goal is to compare planning methods, reinforcement learning, and a simple heuristic under the same stochastic evaluation environment.
-
-The code is organized so that experiments are selected by **instance id**, not by hard-coded matrix size. Once an instance is selected, the environment, agents, training loop, value iteration, classic dynamic programming, heuristic, and evaluation all adapt automatically to the number of nodes.
-
-## 1. Problem, environment, and methods
-
-### Environment
-
-Each TSP instance contains three main components:
+This project extends the Travelling Salesman Problem (TSP) by adding random directed traffic delay between selected nodes.  A problem instance is defined by three matrices:
 
 ```text
-distance_matrix      base deterministic travel time between nodes
-max_delay_matrix     maximum possible random delay between nodes
-uncertain_routes     directed edges where random delay is active
+distance_matrix      base deterministic travel time
+max_delay_matrix     maximum possible delay on every directed edge
+delay_mask           1 only where delay is active, 0 otherwise
 ```
 
-The delay model is uniform by default:
+Built-in instances may also store `uncertain_routes`, a 1-indexed directed edge list used to build the same delay mask.  The delay is uniform by default:
 
 ```text
-delay(i, j) ~ Uniform(0, max_delay_matrix[i, j])
+delay(i,j) ~ Uniform(0, max_delay_matrix[i,j])
 ```
 
-Only edges listed in `uncertain_routes` can receive delay. This design allows the same map and same delay distribution to be tested under different traffic conditions by changing only where delay is active.
-
-A state is the current city plus the set of visited cities. An action selects the next unvisited city. An episode is one complete tour that starts at the depot, visits every city once, and returns to the depot.
-
-### Compared methods
-
-**Value Iteration (VI)** solves the expected stochastic control problem. It has access to the transition model and the delay distribution, so it optimizes the expected total tour cost.
-
-**Classic DP** is the deterministic Held-Karp TSP solver. It solves only the base `distance_matrix`, then its fixed route is evaluated in the same random-feedback environment as the other methods.
-
-**RL methods** are policy-gradient agents trained by interaction with the random-feedback environment. Supported methods are:
+The compared methods are:
 
 ```text
-REINFORCE
-AC
-A2C
+VI              exact expected-model value iteration; skipped safely for large n
+Classic DP      deterministic Held-Karp solver on the base matrix; skipped safely for large n
+RL              REINFORCE / AC / A2C / PPO trained by stochastic interaction
+Heuristic       risk-aware non-learning policy using base matrix + delay locations
 ```
 
-Training is step-budgeted and episode-updated: the total number of environment steps is controlled by `--timesteps`, and the policy update is applied after each completed tour.
+RL training is step-budgeted and episode-updated: `--timesteps` controls total environment steps, and each policy update happens after a complete tour.
 
-**Heuristic** is a non-learning risk-aware policy. It sees the base matrix and which roads may have delay, but it does not know the realized random delay before choosing the next city.
-
-## 2. Project structure
+## Files
 
 ```text
 env.py                 stochastic TSP environment
-instances.py           built-in instances and JSON instance loader
+instances.py           built-ins, JSON loader, random matrix generator
 value_iteration.py     expected-model Bellman value iteration
-classic_DP.py          deterministic Held-Karp DP solver
-RL_policy_based.py     REINFORCE, AC, and A2C agents
-RL_trainer.py          general RL training and evaluation loop
-heuristic.py           risk-aware heuristic baseline
-helper.py              multi-seed RL experiments and learning-curve plotting
-EXP_ALL.py             final fair comparison experiment
-EXP_RL.py              RL training and hyperparameter-sweep experiment
-README.md              project documentation
+classic_DP.py          deterministic Held-Karp DP
+RL_policy_based.py     REINFORCE, AC, A2C, PPO agents
+RL_trainer.py          generic training loop
+heuristic.py           risk-aware heuristic
+helper.py              multi-seed RL experiment + curve plotting
+EXP_ALL.py             fair final comparison
+EXP_RL.py              RL learning / HPO curves
 ```
 
-Built-in instances are indexed by number:
+## Instances
 
-```text
-1  Example_4_nodes                         original 4-node assignment case
-2  Example_5_nodes                         original 5-node lecture case
-3  Capacity_6_delay_between_3_nodes        6 nodes, delay among nodes {2,3,4}
-4  Capacity_10_delay_between_4_nodes       10 nodes, delay among nodes {3,5,7,9}
-```
+List built-ins:
 
-List available instances with:
-
-```bash
+```bat
 python EXP_ALL.py --list-instances
 ```
 
-## 3. Running the code
+Default built-ins:
 
-Use `--quick` first to check that the installation and scripts work:
-
-```bash
-python EXP_ALL.py --quick
-python EXP_RL.py --quick
+```text
+1  Example_4_nodes
+2  Example_5_nodes
+3  Capacity_6_delay_between_3_nodes
+4  Capacity_10_delay_between_4_nodes
 ```
 
-> **Windows note.** The commands below are written as one-line commands so they work in Windows Terminal, PowerShell, Command Prompt, macOS, and Linux. If you split a command across lines, use PowerShell backticks (`` ` ``), Command Prompt carets (`^`), or Bash backslashes (`\`).
+If no instance is specified, both experiment scripts use the first four built-ins.
 
-### 3.1 `EXP_ALL.py`: fair method comparison
+## Random capacity tests
 
-`EXP_ALL.py` is the final comparison script. It trains the selected RL method, solves the VI and classic DP baselines, evaluates all methods on the same repeated random environments, and prints only fair evaluation results plus the solutions/routes used by the methods.
+Generate one random n-node instance:
 
-Default run:
+```bat
+python EXP_ALL.py --random 20 --timesteps 5000 --runs 30
+```
 
-```bash
+Specify directed delayed edges manually.  These are not symmetric: `1,2` does not imply `2,1`.
+
+```bat
+python EXP_ALL.py --random 10 --directions 1,2 3,4 4,7 --timesteps 5000 --runs 30
+```
+
+If `--directions` is omitted, the generator selects about 10--15% of the full matrix size as directed delay-active paths.  The base matrix is random symmetric; the max-delay matrix is full and scaled to the base durations; the delay mask controls where delay actually happens.  Random experiments print all three matrices.
+
+## `EXP_ALL.py`: fair comparison
+
+Default:
+
+```bat
 python EXP_ALL.py
 ```
 
-By default, this runs the fair comparison on all built-in instances using the default RL method and default training/evaluation settings. For larger instances, especially the 10-node instance, this may take longer because VI and classic DP scale exponentially with the number of nodes.
-
-Run one selected instance:
-
-```bash
-python EXP_ALL.py --instances 3
-```
-
-Run selected instances:
-
-```bash
-python EXP_ALL.py --instances 1 3 4
-```
-
-Choose the RL method:
-
-```bash
-python EXP_ALL.py --instances 3 --method A2C
-python EXP_ALL.py --instances 3 --method AC
-python EXP_ALL.py --instances 3 --method REINFORCE
-```
-
-Control RL training length:
-
-```bash
-python EXP_ALL.py --instances 3 --method A2C --timesteps 10000
-```
-
-Control repeated stochastic evaluation:
-
-```bash
-python EXP_ALL.py --instances 3 --runs 100 --seed 42
-```
-
-The repeated evaluation is controlled by `--runs` and `--seed`. Run `k` uses:
+Logic:
 
 ```text
-evaluation_seed = seed + 10000 + k
+--random N given      use one generated N-node instance; print matrices
+--instances given    use selected built-in / JSON instances
+nothing given        use built-in ids 1..4
+both given           random instance wins
 ```
 
-Every method receives the same evaluation seed for the same run, so the comparison is fair.
+Common commands:
 
-Use a custom output directory:
-
-```bash
-python EXP_ALL.py --instances 3 --timesteps 10000 --runs 50 --out Results_EXP_ALL_test
+```bat
+python EXP_ALL.py --quick
+python EXP_ALL.py --instances 3 --method A2C --timesteps 10000 --runs 100 --seed 42
+python EXP_ALL.py --instances 1 3 4 --method AC --timesteps 5000 --runs 50
+python EXP_ALL.py --random 25 --method A2C --timesteps 20000 --runs 50 --exact-time-min 5
 ```
 
-Disable model saving:
+Safety for exact methods:
 
-```bash
-python EXP_ALL.py --instances 3 --no-save-models
+```text
+--exact-time-min 5        terminate each VI/DP run after 5 minutes
+--exact-memory-gb 8       optional explicit memory budget for one VI/DP run
+--exact-memory-frac 0.70  default: allow 70% of currently available RAM
 ```
 
-Typical final-comparison command:
+There is no hand-crafted node-size cutoff.  Before VI or Classic DP starts, the code estimates the exponential state storage.  If the estimate exceeds the memory budget, the method is reported as skipped.  If the method runs longer than the time limit, it is terminated and reported as timed out.  RL and heuristic continue running either way.
 
-```bash
-python EXP_ALL.py --instances 3 4 --method A2C --timesteps 20000 --runs 100 --seed 42
-```
+## `EXP_RL.py`: RL learning and HPO
 
-### 3.2 `EXP_RL.py`: RL training and HPO curves
+Default:
 
-`EXP_RL.py` is for checking whether RL is learning and for comparing RL hyperparameter settings. It runs one hyperparameter sweep per command. Each configuration is trained on multiple independent seeds, saved to CSV, and plotted as a mean learning curve with a variance band. The VI expected return is included as the benchmark line.
-
-Default run:
-
-```bash
+```bat
 python EXP_RL.py
 ```
 
-By default, this runs an A2C actor-learning-rate sweep on the default instance, using several seeds. It is more than a smoke test; it trains multiple agents.
+This runs the default single RL config on the default selected instances.  Use `--quick` first for a smoke test:
 
-Run an A2C actor learning-rate sweep:
-
-```bash
-python EXP_RL.py --instance 3 --method A2C --sweep actor_lr --actor-lrs 0.0001 0.001 0.01 --timesteps 10000 --seeds 0 1 2 3 4
+```bat
+python EXP_RL.py --quick
 ```
 
-Run an AC critic learning-rate sweep:
+Single config, no sweep:
 
-```bash
-python EXP_RL.py --instance 3 --method AC --sweep critic_lr --critic-lrs 0.0003 0.001 0.003 --timesteps 10000 --seeds 0 1 2 3 4
+```bat
+python EXP_RL.py --instances 3 --method A2C --timesteps 10000 --seeds 0 1 2 3 4
 ```
 
-Run a REINFORCE actor-network sweep:
+Actor learning-rate sweep:
 
-```bash
-python EXP_RL.py --instance 3 --method REINFORCE --sweep actor_hidden --actor-hidden 32 32,32 64,64 --timesteps 10000 --seeds 0 1 2 3 4
+```bat
+python EXP_RL.py --instances 3 --method A2C --sweep actor_lr --actor-lrs 0.0001 0.001 0.01 --timesteps 10000 --seeds 0 1 2 3 4
 ```
 
-Run an A2C n-step sweep:
+Critic learning-rate sweep:
 
-```bash
-python EXP_RL.py --instance 3 --method A2C --sweep n_step --n-step-values 1 3 5 10 --timesteps 10000
+```bat
+python EXP_RL.py --instances 3 --method AC --sweep critic_lr --critic-lrs 0.0003 0.001 0.003 --timesteps 10000
 ```
 
-Available sweep targets:
+Actor-network sweep:
+
+```bat
+python EXP_RL.py --instances 3 --method REINFORCE --sweep actor_hidden --actor-hidden-values 32 32,32 64,64 --timesteps 10000
+```
+
+A2C n-step sweep:
+
+```bat
+python EXP_RL.py --instances 3 --method A2C --sweep n_step --n-step-values 1 3 5 10 --timesteps 10000
+```
+
+Available sweeps:
 
 ```text
-actor_lr
-critic_lr
-actor_hidden
-critic_hidden
-entropy
-gamma
-n_step
+actor_lr, critic_lr, actor_hidden, critic_hidden, entropy, gamma, n_step
 ```
 
-Non-swept hyperparameters can be controlled with base arguments:
+If `--sweep` is not provided, the script runs one config using the base hyperparameters.  If `--sweep` is provided, the sweep takes priority.
 
-```text
---base-actor-lr
---base-critic-lr
---base-actor-hidden
---base-critic-hidden
---base-gamma
---base-entropy
---base-n-step
-```
-
-Example: test actor network layers while fixing the critic learning rate and entropy coefficient:
-
-```bash
-python EXP_RL.py --instance 4 --method A2C --sweep actor_hidden --actor-hidden 32,32 64,64 128,128 --base-critic-lr 0.003 --base-entropy 0.01 --timesteps 20000 --seeds 0 1 2 3 4
-```
-
-Example: test different discount factors for AC:
-
-```bash
-python EXP_RL.py --instance 3 --method AC --sweep gamma --gamma-values 0.95 0.99 1.0 --timesteps 10000
-```
-
-## 4. Adding new instances
-
-New instances can be added directly in `instances.py` or loaded from JSON.
-
-A JSON instance should contain at least an id and a distance matrix. A full stochastic instance should include a max-delay matrix and uncertain routes:
+## Custom JSON instances
 
 ```json
 {
   "instances": [
     {
       "id": "5",
-      "name": "My_10_node_case",
-      "distance_matrix": [[0, 1], [1, 0]],
-      "max_delay_matrix": [[0, 0.5], [0.5, 0]],
-      "uncertain_routes": [[1, 2], [2, 1]],
+      "name": "My_case",
+      "distance_matrix": [[0, 10], [10, 0]],
+      "max_delay_matrix": [[0, 4], [4, 0]],
+      "uncertain_routes": [[1, 2]],
       "delay_distribution": "uniform"
     }
   ]
 }
 ```
 
-Run a custom instance with:
+Run:
 
-```bash
+```bat
 python EXP_ALL.py --instance-file instances.json --instances 5 --timesteps 10000 --runs 100
+python EXP_RL.py --instance-file instances.json --instances 5 --method A2C --sweep actor_lr
 ```
 
-or use it for RL/HPO:
+
+## PPO note
+
+`PPO` is available as an additional policy-gradient method.  Unlike REINFORCE, AC, and A2C, PPO intentionally uses its own internal GAE, clipped objective, mini-batches, and several training epochs.  No extra PPO-specific controller is exposed; use the existing `--n-envs` and `--minibatch-size` controls when running PPO.
+
+Example:
 
 ```bash
-python EXP_RL.py --instance-file instances.json --instance 5 --method A2C --sweep actor_lr
-```
-
-## 5. Recommended workflow
-
-First check the scripts:
-
-```bash
-python EXP_ALL.py --quick
-python EXP_RL.py --quick
-```
-
-Then inspect available instances:
-
-```bash
-python EXP_ALL.py --list-instances
-```
-
-Then run RL sanity checks with `EXP_RL.py`:
-
-```bash
-python EXP_RL.py --instance 3 --method A2C --sweep actor_lr --timesteps 10000 --seeds 0 1 2 3 4
-```
-
-Finally run fair method comparison with `EXP_ALL.py`:
-
-```bash
-python EXP_ALL.py --instances 3 4 --method A2C --timesteps 20000 --runs 100 --seed 42
+python EXP_RL.py --instances 3 --method PPO --timesteps 10000 --n-envs 8 --minibatch-size 64
 ```

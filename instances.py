@@ -1,17 +1,17 @@
-"""Instance registry and environment construction helpers.
+"""Instance registry and random-capacity generators.
 
-Instances are selected by numeric id. Each instance has:
-  1. distance_matrix: base deterministic travel times;
-  2. max_delay_matrix: maximum possible delay on every directed edge;
-  3. uncertain_routes: selected 1-indexed directed edges where delay is active.
+Built-in and random instances use the same three-matrix design:
+  distance_matrix   : base deterministic travel times;
+  max_delay_matrix  : maximum possible delay for every directed edge;
+  delay_mask        : 1 only on directed edges where delay is active.
 
-Design rule: max_delay_matrix is NOT pre-masked.  To test another traffic
-condition on the same map, change only uncertain_routes.
+For built-ins, uncertain_routes is kept for readability.  For random instances,
+delay_mask is generated directly and is not forced to be symmetric.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 import json
 import numpy as np
 
@@ -23,7 +23,7 @@ class TSPInstance:
     distance_matrix: np.ndarray
     max_delay_matrix: np.ndarray | None = None
     uncertain_routes: list[tuple[int, int]] | None = None  # 1-indexed directed edges
-    delay_mask: np.ndarray | None = None                   # compatibility for external JSON
+    delay_mask: np.ndarray | None = None                   # directed 0/1 matrix
     delay_distribution: str = "uniform"
     aliases: tuple[str, ...] = ()
 
@@ -45,12 +45,98 @@ def all_directed_routes(n: int) -> list[tuple[int, int]]:
     return [(i, j) for i in range(1, n + 1) for j in range(1, n + 1) if i != j]
 
 
-def directed_routes_between(nodes_1indexed: list[int]) -> list[tuple[int, int]]:
+def directed_routes_between(nodes_1indexed: Sequence[int]) -> list[tuple[int, int]]:
     return [(i, j) for i in nodes_1indexed for j in nodes_1indexed if i != j]
 
 
+def routes_to_mask(n: int, routes: Iterable[tuple[int, int]]) -> np.ndarray:
+    mask = np.zeros((n, n), dtype=float)
+    for i, j in routes:
+        if i == j:
+            continue
+        if not (1 <= i <= n and 1 <= j <= n):
+            raise ValueError(f"route {(i, j)} is outside 1..{n}")
+        mask[i - 1, j - 1] = 1.0
+    return mask
+
+
+def mask_to_routes(mask: np.ndarray) -> list[tuple[int, int]]:
+    ii, jj = np.where(np.asarray(mask) > 0)
+    return [(int(i) + 1, int(j) + 1) for i, j in zip(ii, jj) if i != j]
+
+
+def generate_random_matrices(
+    n: int,
+    delay_routes: Iterable[tuple[int, int]] | None = None,
+    *,
+    seed: int = 42,
+    min_distance: int = 5,
+    max_distance: int = 60,
+    symmetric_distance: bool = True,
+    random_delay_ratio: tuple[float, float] = (0.10, 0.15),
+    delay_min_factor: float = 0.35,
+    delay_max_factor: float = 1.10,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Generate (distance, max_delay, delay_mask) for capacity tests.
+
+    delay_routes are directed and 1-indexed.  If omitted, a random directed set
+    containing roughly 10--15% of all non-diagonal edges is selected.  The delay
+    matrix is full, and each entry scales with its base duration; the mask is
+    the third matrix that decides where delay is actually active.
+    """
+    if n < 2:
+        raise ValueError("n must be at least 2")
+    rng = np.random.default_rng(seed)
+
+    base = np.zeros((n, n), dtype=float)
+    if symmetric_distance:
+        upper = rng.integers(min_distance, max_distance + 1, size=(n, n))
+        for i in range(n):
+            for j in range(i + 1, n):
+                base[i, j] = base[j, i] = float(upper[i, j])
+    else:
+        base = rng.integers(min_distance, max_distance + 1, size=(n, n)).astype(float)
+        np.fill_diagonal(base, 0.0)
+
+    factors = rng.uniform(delay_min_factor, delay_max_factor, size=(n, n))
+    max_delay = np.maximum(1.0, np.round(base * factors, 1))
+    np.fill_diagonal(max_delay, 0.0)
+
+    if delay_routes is None:
+        candidates = [(i, j) for i in range(1, n + 1) for j in range(1, n + 1) if i != j]
+        ratio = float(rng.uniform(random_delay_ratio[0], random_delay_ratio[1]))
+        k = max(1, int(round(ratio * n * n)))
+        idx = rng.choice(len(candidates), size=min(k, len(candidates)), replace=False)
+        delay_routes = [candidates[int(t)] for t in idx]
+
+    delay_mask = routes_to_mask(n, delay_routes)
+    return base, max_delay, delay_mask
+
+
+def generate_random_instance(
+    n: int,
+    delay_routes: Iterable[tuple[int, int]] | None = None,
+    *,
+    seed: int = 42,
+    instance_id: str | None = None,
+    name: str | None = None,
+    delay_distribution: str = "uniform",
+) -> TSPInstance:
+    base, max_delay, mask = generate_random_matrices(n, delay_routes, seed=seed)
+    routes = mask_to_routes(mask)
+    return TSPInstance(
+        id=instance_id or f"random{n}",
+        name=name or f"Random_{n}_nodes",
+        distance_matrix=base,
+        max_delay_matrix=max_delay,
+        delay_mask=mask,
+        uncertain_routes=routes,
+        delay_distribution=delay_distribution,
+        aliases=(f"random{n}",),
+    )
+
+
 def builtin_instances() -> list[TSPInstance]:
-    # 1. Original 4-node assignment example.
     d4 = np.asarray([
         [0, 8.0, 13, 16.0],
         [8.0, 0, 4.0, 7.0],
@@ -64,7 +150,6 @@ def builtin_instances() -> list[TSPInstance]:
         [7.4, 6.2, 4.0, 0],
     ], dtype=float)
 
-    # 2. Original 5-node lecture example.
     d5 = np.asarray([
         [0, 10, 12, 19, 8],
         [10, 0, 5, 7, 11],
@@ -80,9 +165,6 @@ def builtin_instances() -> list[TSPInstance]:
         [5.1, 3.0, 1.8, 8.4, 0],
     ], dtype=float)
 
-    # 3. 6-node capacity case. Traffic active between nodes {2, 3, 4}.
-    # Delays inside that zone are large enough to affect the expected optimum,
-    # but the full max-delay matrix is still provided.
     d6 = np.asarray([
         [0, 10, 14, 18, 11, 16],
         [10, 0, 5, 9, 8, 13],
@@ -100,7 +182,6 @@ def builtin_instances() -> list[TSPInstance]:
         [4.1, 4.7, 4.4, 5.0, 3.6, 0],
     ], dtype=float)
 
-    # 4. 10-node capacity case. Traffic active between nodes {3, 5, 7, 9}.
     d10 = np.asarray([
         [0, 9, 15, 18, 20, 24, 22, 27, 30, 26],
         [9, 0, 7, 12, 14, 18, 19, 21, 25, 20],
@@ -127,10 +208,10 @@ def builtin_instances() -> list[TSPInstance]:
     ], dtype=float)
 
     return [
-        TSPInstance("1", "Example_4_nodes", d4, unc4, uncertain_routes=[(1, 2), (1, 3)], aliases=("assignment4", "Example_4_nodes")),
-        TSPInstance("2", "Example_5_nodes", d5, unc5, uncertain_routes=all_directed_routes(5), aliases=("lecture5", "Example_5_nodes")),
-        TSPInstance("3", "Capacity_6_delay_between_3_nodes", d6, unc6, uncertain_routes=directed_routes_between([2, 3, 4]), aliases=("capacity6", "Delay3Nodes_6")),
-        TSPInstance("4", "Capacity_10_delay_between_4_nodes", d10, unc10, uncertain_routes=directed_routes_between([3, 5, 7, 9]), aliases=("capacity10", "Delay4Nodes_10")),
+        TSPInstance("1", "Example_4_nodes", d4, unc4, uncertain_routes=[(1, 2), (1, 3)], aliases=("assignment4",)),
+        TSPInstance("2", "Example_5_nodes", d5, unc5, uncertain_routes=all_directed_routes(5), aliases=("lecture5",)),
+        TSPInstance("3", "Capacity_6_delay_between_3_nodes", d6, unc6, uncertain_routes=directed_routes_between([2, 3, 4]), aliases=("capacity6",)),
+        TSPInstance("4", "Capacity_10_delay_between_4_nodes", d10, unc10, uncertain_routes=directed_routes_between([3, 5, 7, 9]), aliases=("capacity10",)),
     ]
 
 
@@ -167,7 +248,7 @@ def load_instances(json_path: str | None = None) -> list[TSPInstance]:
 
 def resolve_instance_ids(instances: list[TSPInstance], requested: Iterable[str] | None) -> list[TSPInstance]:
     if not requested:
-        return instances
+        return instances[:4]
     by_key: dict[str, TSPInstance] = {}
     for pos, inst in enumerate(instances, start=1):
         by_key[str(pos)] = inst
@@ -179,7 +260,7 @@ def resolve_instance_ids(instances: list[TSPInstance], requested: Iterable[str] 
         token = str(token)
         if token not in by_key:
             known = ", ".join(f"{inst.id}:{inst.name}" for inst in instances)
-            raise ValueError(f"Unknown instance id '{token}'. Known numeric ids: {known}")
+            raise ValueError(f"Unknown instance id '{token}'. Known ids: {known}")
         out.append(by_key[token])
     return out
 
@@ -187,7 +268,7 @@ def resolve_instance_ids(instances: list[TSPInstance], requested: Iterable[str] 
 def list_instance_text(instances: list[TSPInstance]) -> str:
     rows = []
     for inst in instances:
-        alias = f" aliases={','.join(inst.aliases)}" if inst.aliases else ""
         n_routes = 0 if inst.uncertain_routes is None else len(inst.uncertain_routes)
+        alias = f" aliases={','.join(inst.aliases)}" if inst.aliases else ""
         rows.append(f"  {inst.id}: name={inst.name:<38} n={inst.n:<3} uncertain_routes={n_routes:<4}{alias}")
     return "\n".join(rows)
