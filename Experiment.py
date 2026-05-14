@@ -138,9 +138,9 @@ def Test_TSP():
     #################[ Global Parameters ]################
     global_config = {
         # General experiment parameters
-        "MIN_UNUSED_CPU_CORES": 3,                # Number of CPU cores to leave free (not used for training). Default: 2.
+        "MIN_UNUSED_CPU_CORES": 4,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Statistics analysis parameters
-        "n_repetitions": 7,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.       
+        "n_repetitions": 20,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.       
         """ k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
             The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
              `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
@@ -150,7 +150,7 @@ def Test_TSP():
             "inclusion_or_exclusion_mode": ["inclusion", "exclusion"],      # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
             "ordering_timesteps": [1e5],            # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
             "mean": [False],                        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
-            "k_order_max": ([False], [1, 5]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
+            "k_order_max": ([False], [1]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
             "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
             "k_order_median": ([False], [3]),
             # (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...]):
@@ -171,14 +171,14 @@ def Test_TSP():
         "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 1e6,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 1e4,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Policy
         "eval_interval": 250,
         "n_eval_episodes": 5,                 # Number of episodes to run for evaluation at each eval_interval.
         # Algorithm selection
-        "baseline_model": "PPO",            # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", "PPO", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
+        "baseline_model": "REINFORCE",            # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", "PPO", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
         # Using after-training trained-model parameters (appended the result to the DP equivalency table)
         "n_use_trained_model": 10,                  # Episode runs per matrix (det / expected / stochastic) loop.
         "action_selection_method": "sample",        # "argmax" (greedy) or "sample" (categorical sampling).
@@ -223,7 +223,7 @@ def Test_TSP():
     # ------------- End AC hyperparameters -----------
 
     # ------------- Algorithm Type: A2C hyperparameters (optimal) ----
-    include_A2C_in_training = True
+    include_A2C_in_training = False
     a2c_config = {
         "gamma": [1],                # list of discount factors to sweep
         "actor_lr": [0.00035],          # policy learning rate(s) to sweep
@@ -273,7 +273,7 @@ def Test_TSP():
     # ------------- End SAC hyperparameters -----------
 
     # ------------- Algorithm Type: PPO hyperparameters (optimal) ----
-    include_PPO_in_training = True
+    include_PPO_in_training = False
     ppo_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
         "actor_lr": [0.0003],                  # actor learning rate(s) to sweep

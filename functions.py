@@ -443,6 +443,9 @@ def run_selected_experiments(
     base_seed = int(gc.get("base_seed", 42))
     curve_plot = gc.get("curve_plot", False)
     animation_plot = gc.get("animation_plot", False)
+    # Controls whether the plot window is shown *and* whether plt.show blocks execution.
+    # Requirement: the block value must be the value of "show_curve_plots".
+    show_curve_plots = bool(gc.get("show_curve_plots", curve_plot))
     raw_optimal_plot_value = gc.get("TSP_Optimal_Cost", 0.0)
     optimal_plot_value = None if raw_optimal_plot_value is None else float(raw_optimal_plot_value)
     k_order_aggregation_methods = gc.get("k_order_aggregation_methods", None)
@@ -1110,7 +1113,7 @@ def run_selected_experiments(
         )
 
     if curve_plot or animation_plot or combined_created:
-        plt.show()
+        plt.show(block=show_curve_plots)
 
     total_time = (time.perf_counter() - start_time) / 60.0
     with open("output.log", "w", encoding="utf-8") as f:
@@ -1124,10 +1127,11 @@ def run_selected_experiments(
 ################[ Main Execution Block             ]################
 if __name__ == "__main__":
     base_seed = 47
-    env=environ.TSPEnvironment.random_instance(4, seed=base_seed)
-    plot=fn.TSPAgentPlot(env, title="Test TSP Agent Plot", curve_plot=False)
+    env=environ.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
+    plot=fn.CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
     preview_animation = plot.test_one_episode(env=env, policy="test_policy")
-    plt.show()
+    show_curve_plots = False
+    plt.show(block=show_curve_plots)
 ####################################################################
 
 
