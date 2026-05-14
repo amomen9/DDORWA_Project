@@ -97,7 +97,7 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 8
+    n_cities = 6
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -140,24 +140,33 @@ def Test_TSP():
         # General experiment parameters
         "MIN_UNUSED_CPU_CORES": 4,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Statistics analysis parameters
-        "n_repetitions": 20,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.       
-        """ k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
-            The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
-             `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
-        """
+        "n_repetitions": 10,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
+        # k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
+        # The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
+        # `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
         "k_order_aggregation_methods": {            # Master cartesian dimension. False entries skip their branch. [False] only ⇒ no k-order curves (ordinary n_repetitions mean is used instead).
             "enabled": [True],               # "inclusion" ⇒ mean only the reps selected by the k-order method; "exclusion" ⇒ mean the complement (reps NOT in the selected set). Applied to k_order_* methods only.
-            "inclusion_or_exclusion_mode": ["inclusion", "exclusion"],      # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
+            "inclusion_or_exclusion_mode": ["inclusion"],      # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
             "ordering_timesteps": [1e5],            # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
             "mean": [False],                        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
-            "k_order_max": ([False], [1]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
+            "k_order_max": ([True], [1,10]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
             "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
             "k_order_median": ([False], [3]),
             # (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...]):
             #   Cluster the per-rep values at the ordering_timestep into N proximity clusters via data_cluster() in functions.py.
             #   Each inner pair is cartesian-expanded: every (num_clusters, cluster_choice) combo produces one curve.
             #   cluster_choice ∈ {"min","max","median"} selects which sorted cluster's rep_numbers feed the aggregation.
-            "k_order_cluster": ([True], [([3], "min")]),
+            "k_order_cluster": ([False], [([3], "min")]),
+            "legend_parameters": {                 # [plot label, show flag]
+                "enabled": [r"k-agg: ", True],
+                "inclusion_or_exclusion_mode": [r"mode: ", True],
+                "ordering_timesteps": [r"$t_{\mathrm{ord}}$: ", False],
+                "mean": [r"mean", False],
+                "k_order_max": [r"$k_{\max}$: ", True],
+                "k_order_min": [r"$k_{\min}$: ", True],
+                "k_order_median": [r"$k_{\mathrm{med}}$: ", True],
+                "k_order_cluster": [r"clust: ", True],
+            },
         },
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
@@ -197,7 +206,7 @@ def Test_TSP():
         "legend_parameters": {          # [plot label, show flag]
             "gamma": [r"$\gamma$: ", True],
             "actor_lr": [r"Actor $\alpha:$ ", True],
-            "actor_hidden_nn": [r"Actor NN: ", True],
+            "actor_hidden_nn": [r"ActorNN: ", True],
         },
     }
     # ------------- End REINFORCE hyperparameters -----------
@@ -210,13 +219,15 @@ def Test_TSP():
         "actor_hidden_nn": [[64, 64]],         # 2D list of NN architectures to sweep
         "critic_lr": [0.001],                  # critic learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],      # critic NN architectures to sweep
+        "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
         "legend_parameters": {                 # [plot label, show flag]
             "gamma": [r"$\gamma$: ", True],
             "actor_lr": [r"Actor $\alpha$: ", True],
-            "actor_hidden_nn": [r"Actor NN: ", True],
+            "actor_hidden_nn": [r"ActorNN: ", True],
             "critic_lr": [r"Critic $\beta$: ", True],
-            "critic_hidden_nn": [r"Critic NN: ", True],
+            "critic_hidden_nn": [r"CriticNN: ", True],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
             "TN_step": [r"TN Step: ", False],
         },
     }
@@ -230,13 +241,15 @@ def Test_TSP():
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
+        "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
         "legend_parameters": {          # [plot label, show flag]
             "gamma": [r"$\gamma$: ", True],
             "actor_lr": [r"Actor $\alpha$: ", True],
             "critic_lr": [r"Critic $\beta$: ", True],
-            "actor_hidden_nn": [r"Actor NN: ", True],
-            "critic_hidden_nn": [r"Critic NN: ", True],
+            "actor_hidden_nn": [r"ActorNN: ", True],
+            "critic_hidden_nn": [r"CriticNN: ", True],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
             "TN_step": [r"TN Step: ", False],
         },
     }
@@ -250,6 +263,7 @@ def Test_TSP():
         "actor_hidden_nn": [[64, 64]], #[[64, 64],[128, 128]],         # list of NN architectures to sweep for policy network
         "critic_lr": [0.0003],                 # critic learning rate(s) to sweep
         "critic_hidden_nn": [[64, 64]], #[[128, 128]],      # list of NN architectures to sweep for Q-value network
+        "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [1], #[10],                       # target-network hard-sync period (in trajectories). TN_step<=1 ⇒ Polyak (soft) updates via tau.
         "alpha": [0.2], #[1,5,0.2],                         # entropy temperature initial value
         "alpha_lr": [3e-3], #[0.001], [0.05],                   # learning rate for auto-tuned alpha
@@ -260,8 +274,9 @@ def Test_TSP():
             "gamma": [r"$\gamma$: ", False],
             "actor_lr": [r"Actor $\alpha$: ", True],
             "critic_lr": [r"Critic $\beta$: ", False],
-            "actor_hidden_nn": [r"Actor NN: ", True],
-            "critic_hidden_nn": [r"Critic NN: ", False],
+            "actor_hidden_nn": [r"ActorNN: ", True],
+            "critic_hidden_nn": [r"CriticNN: ", False],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
             "TN_step": [r"TN Step: ", False],
             "alpha": [r"$\alpha_{ent}$: ", True],
             "alpha_lr": [r"$\alpha_{ent}$ lr: ", True],
@@ -280,6 +295,7 @@ def Test_TSP():
         "actor_hidden_nn": [[64, 64]],         # list of NN architectures to sweep for policy network
         "critic_lr": [0.001],                  # critic learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],      # list of NN architectures to sweep for value network
+        "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "gae_lambda": [0.95],                  # GAE lambda
         "clip_epsilon": [0.2],                 # PPO clip parameter
         "n_epochs": [4],                       # number of update epochs per trajectory
@@ -289,8 +305,9 @@ def Test_TSP():
             "gamma": [r"$\gamma$: ", False],
             "actor_lr": [r"Actor $\alpha$: ", True],
             "critic_lr": [r"Critic $\beta$: ", False],
-            "actor_hidden_nn": [r"Actor NN: ", True],
-            "critic_hidden_nn": [r"Critic NN: ", False],
+            "actor_hidden_nn": [r"ActorNN: ", True],
+            "critic_hidden_nn": [r"CriticNN: ", False],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
             "gae_lambda": [r"$\lambda_{GAE}$: ", True],
             "clip_epsilon": [r"clip $\epsilon$: ", True],
             "n_epochs": [r"epochs: ", True],

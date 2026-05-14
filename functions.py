@@ -272,6 +272,55 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
             return list(v)
         return [v]
 
+    # legend_parameters mirrors the algo-config legend pattern:
+    # {key: [label_prefix, show_flag]}. Missing keys fall back to hardcoded
+    # defaults so older configs without a legend block still produce labels.
+    raw_legend = k_order_cfg.get("legend_parameters")
+    legend = raw_legend if isinstance(raw_legend, dict) else {}
+    _DEFAULT_LEGEND = {
+        "inclusion_or_exclusion_mode": ("", True),
+        "ordering_timesteps": ("@", True),
+        "mean": ("mean", True),
+        "k_order_max": ("k_order_max=", True),
+        "k_order_min": ("k_order_min=", True),
+        "k_order_median": ("k_order_median=", True),
+        "k_order_cluster": ("cluster k=", True),
+    }
+
+    def _legend_for(key):
+        entry = legend.get(key)
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            return str(entry[0]), bool(entry[1])
+        return _DEFAULT_LEGEND.get(key, ("", False))
+
+    def _fmt_val(v):
+        if isinstance(v, bool):
+            return str(v)
+        if isinstance(v, float):
+            return f"{v:g}"
+        return str(v)
+
+    def _build_suffix(method_key, *, k=None, cluster_choice=None, ot=None, mode=None):
+        parts: list[str] = []
+        m_label, m_show = _legend_for(method_key)
+        if m_show:
+            if method_key == "mean":
+                parts.append(m_label)
+            elif method_key == "k_order_cluster":
+                val = f"{_fmt_val(k)}-{cluster_choice}" if cluster_choice is not None else _fmt_val(k)
+                parts.append(f"{m_label}{val}")
+            else:
+                parts.append(f"{m_label}{_fmt_val(k)}")
+        if ot is not None:
+            ot_label, ot_show = _legend_for("ordering_timesteps")
+            if ot_show:
+                parts.append(f"{ot_label}{_fmt_val(float(ot))}")
+        if mode is not None:
+            mode_label, mode_show = _legend_for("inclusion_or_exclusion_mode")
+            if mode_show:
+                parts.append(f"{mode_label}{mode[:3]}")
+        return ", ".join(parts) if parts else method_key
+
     enabled_vals = _as_list(k_order_cfg.get("enabled", [True]))
     # Cartesian over enabled: False entries skip; we just need at least one True to do any work.
     if not any(bool(v) for v in enabled_vals):
@@ -303,8 +352,9 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
     # `mean` sub-method: plain mean over all reps; ignores ordering_timesteps and inclusion/exclusion.
     mean_enabled = any(bool(v) for v in _as_list(k_order_cfg.get("mean", [False])))
     if mean_enabled:
+        mean_suffix = _build_suffix("mean") or "mean"
         for _ in range(n_enabled_true):
-            results.append(("mean", np.arange(n_repetitions, dtype=np.int64)))
+            results.append((mean_suffix, np.arange(n_repetitions, dtype=np.int64)))
 
     # k_order_max / k_order_min / k_order_median
     rank_methods = [
@@ -348,7 +398,7 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
                     final_idx = _apply_inc_exc(selected, mode)
                     if final_idx.size == 0:
                         continue
-                    label = f"{cfg_key}={k_int} @{ot:g} {mode[:3]}"
+                    label = _build_suffix(cfg_key, k=k_int, ot=ot, mode=mode)
                     for _ in range(n_enabled_true * n_m_true):
                         results.append((label, final_idx))
 
@@ -383,7 +433,13 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
                                 final_idx = _apply_inc_exc(selected, mode)
                                 if final_idx.size == 0:
                                     continue
-                                label = f"cluster k={k_int} {choice} @{ot:g} {mode[:3]}"
+                                label = _build_suffix(
+                                    "k_order_cluster",
+                                    k=k_int,
+                                    cluster_choice=str(choice),
+                                    ot=ot,
+                                    mode=mode,
+                                )
                                 for _ in range(n_enabled_true * n_c_true):
                                     results.append((label, final_idx))
 
@@ -457,7 +513,13 @@ def run_selected_experiments(
     
     assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
 
-    plot_as_cost = optimal_plot_value is not None
+    # All learning curves are plotted in *return space* (the natural RL sign):
+    # rewards are negative for TSP cost-minimization (reward = -d_ij), so
+    # returns and the TSP "optimum" line are negative as well. Positive returns
+    # would only show up for genuinely-maximization environments (e.g. CartPole).
+    # `optimal_plot_value` is the positive DP optimum cost; the optimum return is
+    # its negation, i.e. -optimal_plot_value.
+    optimum_return = None if optimal_plot_value is None else -float(optimal_plot_value)
 
     # Optional: use one of the trained algorithms' output curve as the benchmark
     # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
@@ -639,11 +701,10 @@ def run_selected_experiments(
         is_not_smoothed = window <= 1
         if benchmark_returns_raw is not None:
             benchmark_values = np.asarray(benchmark_returns_raw, dtype=np.float32)
-            if plot_as_cost:
-                benchmark_values = -benchmark_values
             benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
-            if (not plot_as_cost) and optimal_plot_value is not None:
-                benchmark_returns = np.minimum(benchmark_returns, float(optimal_plot_value))
+            if optimum_return is not None:
+                # Benchmark cannot exceed the optimum return (best attainable).
+                benchmark_returns = np.minimum(benchmark_returns, float(optimum_return))
             pc_benchmark_steps = benchmark_steps
         else:
             benchmark_returns = None
@@ -652,8 +713,6 @@ def run_selected_experiments(
             plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - not smoothed plot")
         else:
             plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - smoothed plot")
-        if plot_as_cost:
-            plot_obj.ax.set_ylabel("Total cost")
         plot_configs.append({
             "window": window,
             "is_not_smoothed": is_not_smoothed,
@@ -805,8 +864,8 @@ def run_selected_experiments(
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
             for pc in plot_configs:
                 smoothed = _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"]))
-                if optimal_plot_value is not None:
-                    smoothed = np.minimum(smoothed, float(optimal_plot_value))
+                if optimum_return is not None:
+                    smoothed = np.minimum(smoothed, float(optimum_return))
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
@@ -881,13 +940,12 @@ def run_selected_experiments(
                 timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
                 lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_raw, window), dtype=np.float32, copy=False))
                 lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_std_raw, window), dtype=np.float32, copy=False))
-                if plot_as_cost:
-                    plot_values = -lc_w
+                # Plot raw returns (negative for TSP). Cap above by the optimum
+                # return so the curve never claims to exceed the best attainable.
+                if optimum_return is None:
+                    plot_values = lc_w
                 else:
-                    if optimal_plot_value is None:
-                        plot_values = lc_w
-                    else:
-                        plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                    plot_values = np.minimum(lc_w, float(optimum_return))
                 plot_obj = pc["plot"]
                 plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=label, ls=curve_ls)
                 if plot_values.size:
@@ -897,21 +955,11 @@ def run_selected_experiments(
                     plot_obj.add_shaded_ci(
                         timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=int(n_for_ci),
                         alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                        y_lower_cap=(
-                            np.asarray(plot_values, dtype=np.float32)
-                            if optimal_plot_value is None
-                            else np.minimum(
-                                np.asarray(plot_values, dtype=np.float32),
-                                float(optimal_plot_value),
-                            ).tolist()
-                        ),
+                        y_lower_cap=None,
                         y_upper_cap=(
-                            np.asarray(plot_values, dtype=np.float32)
-                            if optimal_plot_value is None
-                            else np.maximum(
-                                np.asarray(plot_values, dtype=np.float32),
-                                float(optimal_plot_value),
-                            ).tolist()
+                            None
+                            if optimum_return is None
+                            else float(optimum_return)
                         ),
                     )
 
@@ -954,13 +1002,13 @@ def run_selected_experiments(
             )
             # Benchmark curve is drawn for reference, but must not affect the
             # trimming range (y_min/y_max) used for the y-axis limits.
-        if optimal_plot_value is not None:
-            plot_obj.add_hline(optimal_plot_value, label="TSP optimum")
+        if optimum_return is not None:
+            plot_obj.add_hline(optimum_return, label="TSP optimum")
             x_left = float(plot_obj.ax.get_xlim()[0])
             plot_obj.ax.text(
                 x_left,
-                optimal_plot_value,
-                f"TSP optimum: {optimal_plot_value:g}",
+                optimum_return,
+                f"TSP optimum: {optimum_return:g}",
                 va="top",
                 ha="left",
                 fontsize=8,
@@ -973,7 +1021,7 @@ def run_selected_experiments(
     ##############
     # Legend headroom calculation was moved from here to lower lines
     ##############
-    opt = None if optimal_plot_value is None else float(optimal_plot_value)
+    opt = optimum_return
 
     for pc in plot_configs:
         y_min_curves = float(pc.get("y_min", float("inf")))
@@ -1385,6 +1433,7 @@ def _run_single_repetition(
     n_epochs=4,
     entropy_coef=0.01,
     value_coef=0.5,
+    full_episode_updates=True,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
 
@@ -1432,6 +1481,7 @@ def _run_single_repetition(
             actor_lr=actor_lr,
             critic_lr=critic_lr,
             gamma=gamma,
+            full_episode_updates=full_episode_updates,
         )
         rep_returns, rep_timesteps = run_TSP_ac(
             agent,
@@ -1443,6 +1493,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
+            full_episode_updates=full_episode_updates,
         )
     elif policy_based_method == "a2c":
         from TSP_A2C_Agent import TSP_A2C_Agent
@@ -1469,6 +1520,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
+            full_episode_updates=full_episode_updates,
         )
     elif policy_based_method == "ppo":
         from TSP_PPO_Agent import TSP_PPO_Agent
@@ -1499,6 +1551,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
+            full_episode_updates=full_episode_updates,
         )
     elif policy_based_method == "sac":
         from TSP_SAC_Agent import TSP_SAC_Agent
@@ -1530,6 +1583,7 @@ def _run_single_repetition(
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
+            full_episode_updates=full_episode_updates,
         )
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")

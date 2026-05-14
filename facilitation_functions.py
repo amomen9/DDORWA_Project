@@ -718,6 +718,7 @@ def _build_ac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
         critic_architectures = [np.asarray(raw_critic_nn, dtype=np.int32)]
     else:
         critic_architectures = [np.asarray(arch, dtype=np.int32) for arch in raw_critic_nn]
+    full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
 
     setting_jobs = []
     for gamma_val in gammas:
@@ -730,45 +731,50 @@ def _build_ac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                     critic_nn = np.asarray(critic_nn, dtype=np.int32)
                     for critic_lr_val in critic_learning_rates:
                         critic_lr_val = float(critic_lr_val)
-                        iter_cfg = {
-                            **cfg,
-                            "gamma": gamma_val,
-                            "actor_lr": actor_lr_val,
-                            "actor_hidden_nn": actor_nn,
-                            "critic_lr": critic_lr_val,
-                            "critic_hidden_nn": critic_nn,
-                        }
-                        label_parts = ["AC"] + _build_legend_parts(legend, iter_cfg)
-                        curve_label = ", ".join(label_parts)
-                        setting_jobs.append({
-                            "curve_label": curve_label,
-                            "method": "ac",
-                            "kwargs": dict(
-                                method="ac",
-                                n_repetitions=n_repetitions,
-                                n_timesteps=n_timesteps,
-                                eval_interval=eval_interval,
-                                max_episode_length=max_episode_length,
-                                actor_lr=actor_lr_val,
-                                critic_lr=critic_lr_val,
-                                gamma=gamma_val,
-                                actor_hidden_nn=actor_nn,
-                                critic_hidden_nn=critic_nn,
-                                base_seed=base_seed,
-                                plot_smoothing_window=1,
-                            ),
-                            "hyperparams": {
-                                "n_repetitions": n_repetitions,
-                                "n_timesteps": n_timesteps,
-                                "eval_interval": eval_interval,
-                                "max_episode_length": max_episode_length,
-                                "actor_lr": actor_lr_val,
-                                "critic_lr": critic_lr_val,
+                        for full_ep_val in full_episode_updates_sweep:
+                            full_ep_bool = bool(full_ep_val)
+                            iter_cfg = {
+                                **cfg,
                                 "gamma": gamma_val,
-                                "actor_hidden_nn": str(actor_nn.tolist()),
-                                "critic_hidden_nn": str(critic_nn.tolist()),
-                            },
-                        })
+                                "actor_lr": actor_lr_val,
+                                "actor_hidden_nn": actor_nn,
+                                "critic_lr": critic_lr_val,
+                                "critic_hidden_nn": critic_nn,
+                                "FULL_EPISODE_UPDATES": full_ep_bool,
+                            }
+                            label_parts = ["AC"] + _build_legend_parts(legend, iter_cfg)
+                            curve_label = ", ".join(label_parts)
+                            setting_jobs.append({
+                                "curve_label": curve_label,
+                                "method": "ac",
+                                "kwargs": dict(
+                                    method="ac",
+                                    n_repetitions=n_repetitions,
+                                    n_timesteps=n_timesteps,
+                                    eval_interval=eval_interval,
+                                    max_episode_length=max_episode_length,
+                                    actor_lr=actor_lr_val,
+                                    critic_lr=critic_lr_val,
+                                    gamma=gamma_val,
+                                    actor_hidden_nn=actor_nn,
+                                    critic_hidden_nn=critic_nn,
+                                    full_episode_updates=full_ep_bool,
+                                    base_seed=base_seed,
+                                    plot_smoothing_window=1,
+                                ),
+                                "hyperparams": {
+                                    "n_repetitions": n_repetitions,
+                                    "n_timesteps": n_timesteps,
+                                    "eval_interval": eval_interval,
+                                    "max_episode_length": max_episode_length,
+                                    "actor_lr": actor_lr_val,
+                                    "critic_lr": critic_lr_val,
+                                    "gamma": gamma_val,
+                                    "actor_hidden_nn": str(actor_nn.tolist()),
+                                    "critic_hidden_nn": str(critic_nn.tolist()),
+                                    "FULL_EPISODE_UPDATES": full_ep_bool,
+                                },
+                            })
     return setting_jobs
 
 
@@ -785,6 +791,7 @@ def _build_a2c_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     else:
         critic_architectures = [np.asarray(arch, dtype=np.int32) for arch in raw_critic_nn]
     TN_steps = np.atleast_1d(np.asarray(cfg.get("TN_step", np.array([10])), dtype=np.int32))
+    full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
 
     setting_jobs = []
     for gamma_val in gammas:
@@ -799,48 +806,53 @@ def _build_a2c_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                         critic_lr_val = float(critic_lr_val)
                         for tn_step in TN_steps:
                             tn_step = int(tn_step)
-                            iter_cfg = {
-                                **cfg,
-                                "gamma": gamma_val,
-                                "actor_lr": actor_lr_val,
-                                "actor_hidden_nn": actor_nn,
-                                "critic_lr": critic_lr_val,
-                                "critic_hidden_nn": critic_nn,
-                                "TN_step": tn_step,
-                            }
-                            label_parts = ["A2C"] + _build_legend_parts(legend, iter_cfg)
-                            curve_label = ", ".join(label_parts)
-                            setting_jobs.append({
-                                "curve_label": curve_label,
-                                "method": "a2c",
-                                "kwargs": dict(
-                                    method="a2c",
-                                    n_repetitions=n_repetitions,
-                                    n_timesteps=n_timesteps,
-                                    eval_interval=eval_interval,
-                                    max_episode_length=max_episode_length,
-                                    actor_lr=actor_lr_val,
-                                    critic_lr=critic_lr_val,
-                                    gamma=gamma_val,
-                                    actor_hidden_nn=actor_nn,
-                                    critic_hidden_nn=critic_nn,
-                                    TN_step=tn_step,
-                                    base_seed=base_seed,
-                                    plot_smoothing_window=1,
-                                ),
-                                "hyperparams": {
-                                    "n_repetitions": n_repetitions,
-                                    "n_timesteps": n_timesteps,
-                                    "eval_interval": eval_interval,
-                                    "max_episode_length": max_episode_length,
-                                    "actor_lr": actor_lr_val,
-                                    "critic_lr": critic_lr_val,
+                            for full_ep_val in full_episode_updates_sweep:
+                                full_ep_bool = bool(full_ep_val)
+                                iter_cfg = {
+                                    **cfg,
                                     "gamma": gamma_val,
-                                    "actor_hidden_nn": str(actor_nn.tolist()),
-                                    "critic_hidden_nn": str(critic_nn.tolist()),
+                                    "actor_lr": actor_lr_val,
+                                    "actor_hidden_nn": actor_nn,
+                                    "critic_lr": critic_lr_val,
+                                    "critic_hidden_nn": critic_nn,
                                     "TN_step": tn_step,
-                                },
-                            })
+                                    "FULL_EPISODE_UPDATES": full_ep_bool,
+                                }
+                                label_parts = ["A2C"] + _build_legend_parts(legend, iter_cfg)
+                                curve_label = ", ".join(label_parts)
+                                setting_jobs.append({
+                                    "curve_label": curve_label,
+                                    "method": "a2c",
+                                    "kwargs": dict(
+                                        method="a2c",
+                                        n_repetitions=n_repetitions,
+                                        n_timesteps=n_timesteps,
+                                        eval_interval=eval_interval,
+                                        max_episode_length=max_episode_length,
+                                        actor_lr=actor_lr_val,
+                                        critic_lr=critic_lr_val,
+                                        gamma=gamma_val,
+                                        actor_hidden_nn=actor_nn,
+                                        critic_hidden_nn=critic_nn,
+                                        TN_step=tn_step,
+                                        full_episode_updates=full_ep_bool,
+                                        base_seed=base_seed,
+                                        plot_smoothing_window=1,
+                                    ),
+                                    "hyperparams": {
+                                        "n_repetitions": n_repetitions,
+                                        "n_timesteps": n_timesteps,
+                                        "eval_interval": eval_interval,
+                                        "max_episode_length": max_episode_length,
+                                        "actor_lr": actor_lr_val,
+                                        "critic_lr": critic_lr_val,
+                                        "gamma": gamma_val,
+                                        "actor_hidden_nn": str(actor_nn.tolist()),
+                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                        "TN_step": tn_step,
+                                        "FULL_EPISODE_UPDATES": full_ep_bool,
+                                    },
+                                })
     return setting_jobs
 
 
@@ -861,6 +873,7 @@ def _build_ppo_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     n_epochs_sweep = np.atleast_1d(np.asarray(cfg.get("n_epochs", np.array([4])), dtype=np.int32))
     entropy_coefs = np.atleast_1d(np.asarray(cfg.get("entropy_coef", np.array([0.01])), dtype=np.float32))
     value_coefs = np.atleast_1d(np.asarray(cfg.get("value_coef", np.array([0.5])), dtype=np.float32))
+    full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
 
     setting_jobs = []
     for gamma_val in gammas:
@@ -883,60 +896,65 @@ def _build_ppo_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                                         ent_coef_val = float(ent_coef_val)
                                         for val_coef_val in value_coefs:
                                             val_coef_val = float(val_coef_val)
-                                            iter_cfg = {
-                                                **cfg,
-                                                "gamma": gamma_val,
-                                                "actor_lr": actor_lr_val,
-                                                "actor_hidden_nn": actor_nn,
-                                                "critic_lr": critic_lr_val,
-                                                "critic_hidden_nn": critic_nn,
-                                                "gae_lambda": gae_lambda_val,
-                                                "clip_epsilon": clip_eps_val,
-                                                "n_epochs": n_epochs_val,
-                                                "entropy_coef": ent_coef_val,
-                                                "value_coef": val_coef_val,
-                                            }
-                                            label_parts = ["PPO"] + _build_legend_parts(legend, iter_cfg)
-                                            curve_label = ", ".join(label_parts)
-                                            setting_jobs.append({
-                                                "curve_label": curve_label,
-                                                "method": "ppo",
-                                                "kwargs": dict(
-                                                    method="ppo",
-                                                    n_repetitions=n_repetitions,
-                                                    n_timesteps=n_timesteps,
-                                                    eval_interval=eval_interval,
-                                                    max_episode_length=max_episode_length,
-                                                    actor_lr=actor_lr_val,
-                                                    critic_lr=critic_lr_val,
-                                                    gamma=gamma_val,
-                                                    actor_hidden_nn=actor_nn,
-                                                    critic_hidden_nn=critic_nn,
-                                                    gae_lambda=gae_lambda_val,
-                                                    clip_epsilon=clip_eps_val,
-                                                    n_epochs=n_epochs_val,
-                                                    entropy_coef=ent_coef_val,
-                                                    value_coef=val_coef_val,
-                                                    base_seed=base_seed,
-                                                    plot_smoothing_window=1,
-                                                ),
-                                                "hyperparams": {
-                                                    "n_repetitions": n_repetitions,
-                                                    "n_timesteps": n_timesteps,
-                                                    "eval_interval": eval_interval,
-                                                    "max_episode_length": max_episode_length,
-                                                    "actor_lr": actor_lr_val,
-                                                    "critic_lr": critic_lr_val,
+                                            for full_ep_val in full_episode_updates_sweep:
+                                                full_ep_bool = bool(full_ep_val)
+                                                iter_cfg = {
+                                                    **cfg,
                                                     "gamma": gamma_val,
-                                                    "actor_hidden_nn": str(actor_nn.tolist()),
-                                                    "critic_hidden_nn": str(critic_nn.tolist()),
+                                                    "actor_lr": actor_lr_val,
+                                                    "actor_hidden_nn": actor_nn,
+                                                    "critic_lr": critic_lr_val,
+                                                    "critic_hidden_nn": critic_nn,
                                                     "gae_lambda": gae_lambda_val,
                                                     "clip_epsilon": clip_eps_val,
                                                     "n_epochs": n_epochs_val,
                                                     "entropy_coef": ent_coef_val,
                                                     "value_coef": val_coef_val,
-                                                },
-                                            })
+                                                    "FULL_EPISODE_UPDATES": full_ep_bool,
+                                                }
+                                                label_parts = ["PPO"] + _build_legend_parts(legend, iter_cfg)
+                                                curve_label = ", ".join(label_parts)
+                                                setting_jobs.append({
+                                                    "curve_label": curve_label,
+                                                    "method": "ppo",
+                                                    "kwargs": dict(
+                                                        method="ppo",
+                                                        n_repetitions=n_repetitions,
+                                                        n_timesteps=n_timesteps,
+                                                        eval_interval=eval_interval,
+                                                        max_episode_length=max_episode_length,
+                                                        actor_lr=actor_lr_val,
+                                                        critic_lr=critic_lr_val,
+                                                        gamma=gamma_val,
+                                                        actor_hidden_nn=actor_nn,
+                                                        critic_hidden_nn=critic_nn,
+                                                        gae_lambda=gae_lambda_val,
+                                                        clip_epsilon=clip_eps_val,
+                                                        n_epochs=n_epochs_val,
+                                                        entropy_coef=ent_coef_val,
+                                                        value_coef=val_coef_val,
+                                                        full_episode_updates=full_ep_bool,
+                                                        base_seed=base_seed,
+                                                        plot_smoothing_window=1,
+                                                    ),
+                                                    "hyperparams": {
+                                                        "n_repetitions": n_repetitions,
+                                                        "n_timesteps": n_timesteps,
+                                                        "eval_interval": eval_interval,
+                                                        "max_episode_length": max_episode_length,
+                                                        "actor_lr": actor_lr_val,
+                                                        "critic_lr": critic_lr_val,
+                                                        "gamma": gamma_val,
+                                                        "actor_hidden_nn": str(actor_nn.tolist()),
+                                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                                        "gae_lambda": gae_lambda_val,
+                                                        "clip_epsilon": clip_eps_val,
+                                                        "n_epochs": n_epochs_val,
+                                                        "entropy_coef": ent_coef_val,
+                                                        "value_coef": val_coef_val,
+                                                        "FULL_EPISODE_UPDATES": full_ep_bool,
+                                                    },
+                                                })
     return setting_jobs
 
 
@@ -958,6 +976,7 @@ def _build_sac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     auto_tune_alphas = np.atleast_1d(np.asarray(cfg.get("auto_tune_alpha", np.array([True]))))
     target_entropy_ratios = np.atleast_1d(np.asarray(cfg.get("target_entropy_ratio", np.array([0.98])), dtype=np.float32))
     taus = np.atleast_1d(np.asarray(cfg.get("tau", np.array([0.005])), dtype=np.float32))
+    full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
 
     setting_jobs = []
     for gamma_val in gammas:
@@ -982,63 +1001,68 @@ def _build_sac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                                             target_entropy_ratio_val = float(target_entropy_ratio_val)
                                             for tau_val in taus:
                                                 tau_val = float(tau_val)
-                                                iter_cfg = {
-                                                    **cfg,
-                                                    "gamma": gamma_val,
-                                                    "actor_lr": actor_lr_val,
-                                                    "actor_hidden_nn": actor_nn,
-                                                    "critic_lr": critic_lr_val,
-                                                    "critic_hidden_nn": critic_nn,
-                                                    "TN_step": tn_step,
-                                                    "alpha": alpha_val,
-                                                    "alpha_lr": alpha_lr_val,
-                                                    "auto_tune_alpha": auto_tune_bool,
-                                                    "target_entropy_ratio": target_entropy_ratio_val,
-                                                    "tau": tau_val,
-                                                }
-                                                label_parts = ["SAC"] + _build_legend_parts(legend, iter_cfg)
-                                                curve_label = ", ".join(label_parts)
-                                                setting_jobs.append({
-                                                    "curve_label": curve_label,
-                                                    "method": "sac",
-                                                    "kwargs": dict(
-                                                        method="sac",
-                                                        n_repetitions=n_repetitions,
-                                                        n_timesteps=n_timesteps,
-                                                        eval_interval=eval_interval,
-                                                        max_episode_length=max_episode_length,
-                                                        actor_lr=actor_lr_val,
-                                                        critic_lr=critic_lr_val,
-                                                        gamma=gamma_val,
-                                                        actor_hidden_nn=actor_nn,
-                                                        critic_hidden_nn=critic_nn,
-                                                        TN_step=tn_step,
-                                                        alpha=alpha_val,
-                                                        alpha_lr=alpha_lr_val,
-                                                        auto_tune_alpha=auto_tune_bool,
-                                                        target_entropy_ratio=target_entropy_ratio_val,
-                                                        tau=tau_val,
-                                                        base_seed=base_seed,
-                                                        plot_smoothing_window=1,
-                                                    ),
-                                                    "hyperparams": {
-                                                        "n_repetitions": n_repetitions,
-                                                        "n_timesteps": n_timesteps,
-                                                        "eval_interval": eval_interval,
-                                                        "max_episode_length": max_episode_length,
-                                                        "actor_lr": actor_lr_val,
-                                                        "critic_lr": critic_lr_val,
+                                                for full_ep_val in full_episode_updates_sweep:
+                                                    full_ep_bool = bool(full_ep_val)
+                                                    iter_cfg = {
+                                                        **cfg,
                                                         "gamma": gamma_val,
-                                                        "actor_hidden_nn": str(actor_nn.tolist()),
-                                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                                        "actor_lr": actor_lr_val,
+                                                        "actor_hidden_nn": actor_nn,
+                                                        "critic_lr": critic_lr_val,
+                                                        "critic_hidden_nn": critic_nn,
                                                         "TN_step": tn_step,
                                                         "alpha": alpha_val,
                                                         "alpha_lr": alpha_lr_val,
                                                         "auto_tune_alpha": auto_tune_bool,
                                                         "target_entropy_ratio": target_entropy_ratio_val,
                                                         "tau": tau_val,
-                                                    },
-                                                })
+                                                        "FULL_EPISODE_UPDATES": full_ep_bool,
+                                                    }
+                                                    label_parts = ["SAC"] + _build_legend_parts(legend, iter_cfg)
+                                                    curve_label = ", ".join(label_parts)
+                                                    setting_jobs.append({
+                                                        "curve_label": curve_label,
+                                                        "method": "sac",
+                                                        "kwargs": dict(
+                                                            method="sac",
+                                                            n_repetitions=n_repetitions,
+                                                            n_timesteps=n_timesteps,
+                                                            eval_interval=eval_interval,
+                                                            max_episode_length=max_episode_length,
+                                                            actor_lr=actor_lr_val,
+                                                            critic_lr=critic_lr_val,
+                                                            gamma=gamma_val,
+                                                            actor_hidden_nn=actor_nn,
+                                                            critic_hidden_nn=critic_nn,
+                                                            TN_step=tn_step,
+                                                            alpha=alpha_val,
+                                                            alpha_lr=alpha_lr_val,
+                                                            auto_tune_alpha=auto_tune_bool,
+                                                            target_entropy_ratio=target_entropy_ratio_val,
+                                                            tau=tau_val,
+                                                            full_episode_updates=full_ep_bool,
+                                                            base_seed=base_seed,
+                                                            plot_smoothing_window=1,
+                                                        ),
+                                                        "hyperparams": {
+                                                            "n_repetitions": n_repetitions,
+                                                            "n_timesteps": n_timesteps,
+                                                            "eval_interval": eval_interval,
+                                                            "max_episode_length": max_episode_length,
+                                                            "actor_lr": actor_lr_val,
+                                                            "critic_lr": critic_lr_val,
+                                                            "gamma": gamma_val,
+                                                            "actor_hidden_nn": str(actor_nn.tolist()),
+                                                            "critic_hidden_nn": str(critic_nn.tolist()),
+                                                            "TN_step": tn_step,
+                                                            "alpha": alpha_val,
+                                                            "alpha_lr": alpha_lr_val,
+                                                            "auto_tune_alpha": auto_tune_bool,
+                                                            "target_entropy_ratio": target_entropy_ratio_val,
+                                                            "tau": tau_val,
+                                                            "FULL_EPISODE_UPDATES": full_ep_bool,
+                                                        },
+                                                    })
     return setting_jobs
 
 
@@ -1315,6 +1339,7 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                             n_epochs=int(kw.get("n_epochs", 4)),
                             entropy_coef=float(kw.get("entropy_coef", 0.01)),
                             value_coef=float(kw.get("value_coef", 0.5)),
+                            full_episode_updates=bool(kw.get("full_episode_updates", True)),
                         )
                     futures[future] = (sp, r)
 

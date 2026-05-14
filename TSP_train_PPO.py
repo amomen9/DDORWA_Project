@@ -15,11 +15,17 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                 progress_bar_position=None,
                 shared_step_counter=None,
                 eval_n_episodes=1,
-                reseed_noise_seed=None):
+                reseed_noise_seed=None,
+                full_episode_updates=True):
     """PPO step-based training loop for the TSP DP_Table environment.
 
-    Episodes terminate when all cities are visited; the agent then performs
-    one PPO update (clipped surrogate + GAE) over the trajectory.
+    Episodes terminate when all cities are visited.
+
+    full_episode_updates=True: one PPO update (clipped surrogate + GAE) is
+    performed at the end of each episode on the full trajectory.
+    full_episode_updates=False: a PPO update is performed after every env
+    step on the trajectory accumulated so far in the current episode (GAE
+    bootstraps the non-terminal tail via the critic).
 
     eval_returns are recorded as GREEEDY evaluation returns (argmax policy),
     not the last sampled training episode return (which can be much noisier
@@ -82,10 +88,20 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                         shared_step_counter.value = min(global_step, n_timesteps)
                     last_progress_update = global_step
 
+                if not full_episode_updates and states:
+                    # Step-based update on the trajectory accumulated so far.
+                    agent.update(
+                        states=states,
+                        actions=actions,
+                        rewards=rewards,
+                        next_states=next_states,
+                        dones=dones,
+                    )
+
                 if episode_done or global_step >= n_timesteps:
                     break
 
-            if states:
+            if full_episode_updates and states:
                 agent.update(
                     states=states,
                     actions=actions,
@@ -93,6 +109,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                     next_states=next_states,
                     dones=dones,
                 )
+            if states:
                 last_episode_return = float(sum(rewards))
                 if pbar is not None:
                     pbar.set_postfix_str(f"episode_return={last_episode_return:.2f}", refresh=False)
