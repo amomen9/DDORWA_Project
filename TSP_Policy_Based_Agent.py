@@ -181,12 +181,12 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
 
         Returns
         -------
-        (eval_returns, eval_episodes) : tuple of lists
+        (eval_returns, n_eval_episodes) : tuple of lists
             Greedy-evaluation returns and the episode indices at which they
             were recorded. The best valid tour discovered during training is
             stored in ``self.optimal_tours`` / ``self.optimal_cost``.
         """
-        eval_returns, eval_episodes = [], []
+        eval_returns, n_eval_episodes = [], []
         best_cost = float("inf")
         best_tour = None
 
@@ -202,10 +202,10 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
 
             if (ep + 1) % eval_interval == 0:
                 eval_returns.append(self.evaluate(n_eval_episodes=5))
-                eval_episodes.append(ep + 1)
+                n_eval_episodes.append(ep + 1)
 
         if best_tour is not None:
             self.optimal_cost = best_cost
             self.optimal_tours = [best_tour]
 
-        return eval_returns, eval_episodes
+        return eval_returns, n_eval_episodes

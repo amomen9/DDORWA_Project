@@ -157,7 +157,7 @@ def run_ac(agent: AC_Agent, env, n_timesteps=1000000, eval_interval=250,
         total=n_timesteps,
         desc=progress_bar_desc,
         position=progress_bar_position,
-        leave=True,
+        leave=False,
     ) if enable_progress_bar else None
 
     last_progress_update = 0
@@ -316,7 +316,7 @@ def run_ac_vectorised(agent: AC_Agent, envs, n_timesteps=1000000, eval_interval=
     progressbar = _create_step_progress_bar(
         total=n_timesteps,
         desc="Running the AC algorithm",
-        leave=True,
+        leave=False,
     )
 
     "Loop until the max. number of timesteps is reached, but don't cut off an episode early"

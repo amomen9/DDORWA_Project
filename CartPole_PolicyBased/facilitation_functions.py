@@ -8,6 +8,7 @@ Contains file/Excel utility helpers and algorithm job builders.
 import os
 import shutil
 import time
+import ast
 import glob
 from copy import copy
 from datetime import datetime
@@ -19,6 +20,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
+
+import pandas as pd
+from tqdm import tqdm
+from multiprocessing import Manager
 
 from functions import (
     LearningCurvePlot,
@@ -123,7 +128,6 @@ def _sheet_hp_text(value: Any) -> str:
         text = value.strip()
         if text.startswith("[") and text.endswith("]"):
             try:
-                import ast
                 parsed = ast.literal_eval(text)
                 return _sheet_hp_text(parsed)
             except Exception:
@@ -144,7 +148,6 @@ def _empty_data_sheets_dir(dir_path):
 
 
 def _save_results_to_excel(dir_path, base_filename, setting_jobs, setting_results):
-    import pandas as pd
     filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
     with pd.ExcelWriter(filepath, engine='openpyxl') as writer:
         for idx, (job, result) in enumerate(zip(setting_jobs, setting_results)):
@@ -180,8 +183,6 @@ def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, forma
                     encountered per parameter across all skipped sheets.
     Sheets that don't match are skipped.
     """
-    import pandas as pd
-
     algo_config = algo_config or {}
     header_row = 1 if formatted_sheets else 0
     try:
@@ -844,11 +845,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
     Progress bars mirror the current per-rep format; a (S{n}) suffix is added when
     more than one setting is running simultaneously.
     """
-    from multiprocessing import Manager
-    from concurrent.futures import ProcessPoolExecutor
-    from tqdm import tqdm
     from functions import _run_single_repetition
-    import time as _time
 
     total_tasks = len(pending_settings) * n_repetitions
     multi = len(pending_settings) > 1
@@ -908,7 +905,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                         desc=f"{m} Rep {r + 1}/{n_repetitions}{suffix}",
                         unit="step",
                         position=sp * n_repetitions + r,
-                        leave=True,
+                        leave=False,
                         dynamic_ncols=True,
                         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
                     )
@@ -931,7 +928,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
                             rem = n_timesteps - pbars[(sp, r)].n
                             if rem > 0:
                                 pbars[(sp, r)].update(rem)
-                    _time.sleep(0.25)
+                    time.sleep(0.25)
             finally:
                 for pb in pbars.values():
                     pb.close()

@@ -34,7 +34,7 @@ def run_TSP_ac(agent, env, n_timesteps=200000, eval_interval=250,
         total=n_timesteps,
         desc=progress_bar_desc,
         position=progress_bar_position,
-        leave=True,
+        leave=False,
     ) if enable_progress_bar else None
     last_progress_update = 0
 

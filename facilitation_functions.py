@@ -8,6 +8,7 @@ Contains file/Excel utility helpers and algorithm job builders.
 import os
 import shutil
 import time
+import ast
 import glob
 from copy import copy
 from datetime import datetime
@@ -19,6 +20,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
+
+import pandas as pd
+from tqdm import tqdm
+from multiprocessing import Manager
 
 from functions import (
     LearningCurvePlot,
@@ -124,7 +129,6 @@ def _sheet_hp_text(value: Any) -> str:
         text = value.strip()
         if text.startswith("[") and text.endswith("]"):
             try:
-                import ast
                 parsed = ast.literal_eval(text)
                 return _sheet_hp_text(parsed)
             except Exception:
@@ -138,6 +142,153 @@ def _sheet_hp_text_candidates(value: Any) -> list[str]:
     return [_sheet_hp_text(value)]
 
 
+# ── Project-config metadata sheet (workbook-wide config snapshot) ─────────────
+
+PROJECT_CONFIG_SHEET = "__project_config__"
+
+EXCLUDED_GLOBAL_CONFIG_KEYS = frozenset({
+    "MIN_UNUSED_CPU_CORES",
+    "benchmark_curve",
+    "benchmark_name",
+    "plot_smoothing_window",
+    "curve_confidence_interval",
+    "curve_shaded_area_opacity",
+    "curve_plot",
+    "animation_plot",
+    "use_existing_disk_data",
+    "Environment",
+    "baseline_model",
+    "n_use_trained_model",
+    "action_selection_method",
+    "trained_model_reseed_seed",
+})
+
+EXCLUDED_ALGO_CONFIG_KEYS = frozenset({
+    "legend_parameters",
+})
+
+
+def _filter_config_for_comparison(config: dict[str, Any] | None, excluded_keys: frozenset[str]) -> dict[str, str]:
+    """Return {key: normalized_text} for all non-excluded entries in `config`."""
+    if not config:
+        return {}
+    out: dict[str, str] = {}
+    for key, value in config.items():
+        if key in excluded_keys:
+            continue
+        out[str(key)] = _sheet_hp_text(value)
+    return out
+
+
+def _write_project_config_sheet(workbook, global_config: dict[str, Any] | None, algo_config: dict[str, Any] | None) -> None:
+    """Write a metadata sheet describing the global/algo config snapshot."""
+    worksheet = workbook.create_sheet(title=PROJECT_CONFIG_SHEET)
+    worksheet.cell(1, 1, "scope")
+    worksheet.cell(1, 2, "key")
+    worksheet.cell(1, 3, "value")
+
+    row = 2
+    for key, value_text in sorted(_filter_config_for_comparison(global_config, EXCLUDED_GLOBAL_CONFIG_KEYS).items()):
+        worksheet.cell(row, 1, "global")
+        worksheet.cell(row, 2, key)
+        worksheet.cell(row, 3, value_text)
+        row += 1
+    for key, value_text in sorted(_filter_config_for_comparison(algo_config, EXCLUDED_ALGO_CONFIG_KEYS).items()):
+        worksheet.cell(row, 1, "algo")
+        worksheet.cell(row, 2, key)
+        worksheet.cell(row, 3, value_text)
+        row += 1
+
+    worksheet.column_dimensions[get_column_letter(1)].width = 10
+    worksheet.column_dimensions[get_column_letter(2)].width = 28
+    worksheet.column_dimensions[get_column_letter(3)].width = 60
+    worksheet.sheet_state = "hidden"
+
+
+def _read_project_config_sheet(filepath: str) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    """Read the project-config metadata sheet from a workbook.
+
+    Returns (global_dict, algo_dict). Both are None when the sheet is absent
+    or the workbook can't be opened.
+    """
+    try:
+        workbook = load_workbook(filepath, read_only=True, data_only=True)
+    except Exception:
+        return None, None
+    try:
+        if PROJECT_CONFIG_SHEET not in workbook.sheetnames:
+            return None, None
+        worksheet = workbook[PROJECT_CONFIG_SHEET]
+        global_dict: dict[str, str] = {}
+        algo_dict: dict[str, str] = {}
+        for row in worksheet.iter_rows(min_row=2, values_only=True):
+            if row is None or len(row) < 3:
+                continue
+            scope, key, value = row[0], row[1], row[2]
+            if scope is None or key is None:
+                continue
+            key_text = str(key)
+            value_text = "" if value is None else str(value)
+            if scope == "global":
+                global_dict[key_text] = value_text
+            elif scope == "algo":
+                algo_dict[key_text] = value_text
+        return global_dict, algo_dict
+    finally:
+        workbook.close()
+
+
+def _verify_project_config(
+    filepath: str,
+    global_config: dict[str, Any] | None,
+    algo_config: dict[str, Any] | None,
+) -> dict[str, tuple[Any, Any]]:
+    """Compare on-disk project config metadata to the running project config.
+
+    Returns a dict {key: (disk_value, running_value)} of mismatches. An empty
+    dict means everything matched. The special key ``__missing_metadata__``
+    indicates the metadata sheet is absent (legacy workbook).
+
+    Rules:
+    - Keys in ``EXCLUDED_GLOBAL_CONFIG_KEYS`` / ``EXCLUDED_ALGO_CONFIG_KEYS`` are skipped.
+    - For ``global:n_timesteps`` the disk value must be >= the running value
+      (longer training on disk is acceptable; shorter is not).
+    - All other keys must match by normalized text.
+    """
+    disk_global, disk_algo = _read_project_config_sheet(filepath)
+    if disk_global is None and disk_algo is None:
+        return {"__missing_metadata__": ("(not present)", "(required)")}
+
+    running_global = _filter_config_for_comparison(global_config, EXCLUDED_GLOBAL_CONFIG_KEYS)
+    running_algo = _filter_config_for_comparison(algo_config, EXCLUDED_ALGO_CONFIG_KEYS)
+
+    mismatches: dict[str, tuple[Any, Any]] = {}
+
+    for key in sorted(set(running_global) | set(disk_global or {})):
+        disk_val = (disk_global or {}).get(key)
+        run_val = running_global.get(key)
+        if key == "n_timesteps":
+            try:
+                disk_n = int(float(disk_val)) if disk_val not in (None, "") else None
+                run_n = int(float(run_val)) if run_val not in (None, "") else None
+            except (TypeError, ValueError):
+                disk_n = None
+                run_n = None
+            if disk_n is None or run_n is None or disk_n < run_n:
+                mismatches[f"global:{key}"] = (disk_val, run_val)
+            continue
+        if disk_val != run_val:
+            mismatches[f"global:{key}"] = (disk_val, run_val)
+
+    for key in sorted(set(running_algo) | set(disk_algo or {})):
+        disk_val = (disk_algo or {}).get(key)
+        run_val = running_algo.get(key)
+        if disk_val != run_val:
+            mismatches[f"algo:{key}"] = (disk_val, run_val)
+
+    return mismatches
+
+
 def _empty_data_sheets_dir(dir_path):
     if os.path.isdir(dir_path):
         shutil.rmtree(dir_path)
@@ -145,7 +296,6 @@ def _empty_data_sheets_dir(dir_path):
 
 
 def _save_results_to_excel(dir_path, base_filename, setting_jobs, setting_results):
-    import pandas as pd
     filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
     with pd.ExcelWriter(filepath, engine='openpyxl') as writer:
         for idx, (job, result) in enumerate(zip(setting_jobs, setting_results)):
@@ -166,7 +316,13 @@ def _save_results_to_excel(dir_path, base_filename, setting_jobs, setting_result
     print(f"Saved {len(setting_results)} settings to {filepath}")
 
 
-def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, formatted_sheets: bool = False):
+def _load_results_from_excel(
+    filepath,
+    algo_config: dict[str, Any] | None,
+    *,
+    global_config: dict[str, Any] | None = None,
+    formatted_sheets: bool = False,
+):
     """Load results from an Excel file, validating each sheet's hyperparameters
     against the current algo config.
 
@@ -180,15 +336,24 @@ def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, forma
         mismatches: dict {param_name: (sheet_value, config_value)} for the first mismatch
                     encountered per parameter across all skipped sheets.
     Sheets that don't match are skipped.
-    """
-    import pandas as pd
 
+    When ``global_config`` is provided the workbook's project-config metadata
+    sheet must match the running global/algo config (with the documented
+    exclusions and the ``n_timesteps`` >= rule). Mismatches reject the entire
+    workbook.
+    """
     algo_config = algo_config or {}
+    if global_config is not None:
+        project_mismatches = _verify_project_config(filepath, global_config, algo_config)
+        if project_mismatches:
+            return [], project_mismatches
+
     header_row = 1 if formatted_sheets else 0
     try:
         sheets = pd.read_excel(filepath, sheet_name=None, engine="openpyxl", header=header_row)
     except Exception as exc:
         raise ValueError(f"Failed to read Excel file '{filepath}': {exc}") from exc
+    sheets.pop(PROJECT_CONFIG_SHEET, None)
 
     def _extract_matching_results(sheet_map):
         basename = os.path.basename(filepath)
@@ -225,10 +390,27 @@ def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, forma
             if not sheet_matched:
                 continue
 
+            raw_returns = None
             try:
                 timesteps = df["timestep"].values.astype(np.int32)
                 learning_curve = df["learning_curve_mean"].values.astype(np.float32)
                 learning_curve_std = df["learning_curve_std"].values.astype(np.float32)
+
+                # If present, extract per-repetition learning curves.
+                rep_cols = []
+                for c in df.columns:
+                    c_text = str(c)
+                    if c_text.startswith("rep_"):
+                        suffix = c_text[len("rep_"):]
+                        if suffix.isdigit():
+                            rep_cols.append((int(suffix), c_text))
+                if rep_cols:
+                    rep_cols.sort(key=lambda x: x[0])
+                    rep_values = [
+                        df[cname].values.astype(np.float32)
+                        for _, cname in rep_cols
+                    ]
+                    raw_returns = np.stack(rep_values, axis=0)  # (n_repetitions, n_eval_points)
             except Exception:
                 continue
 
@@ -253,6 +435,7 @@ def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, forma
                 "learning_curve": learning_curve,
                 "learning_curve_std": learning_curve_std,
                 "timesteps": timesteps,
+                "raw_returns": raw_returns,
                 "curve_label": ", ".join(label_parts),
             })
 
@@ -267,6 +450,7 @@ def _load_results_from_excel(filepath, algo_config: dict[str, Any] | None, forma
             fallback_sheets = pd.read_excel(filepath, sheet_name=None, engine="openpyxl", header=fallback_header)
         except Exception:
             return results, mismatches
+        fallback_sheets.pop(PROJECT_CONFIG_SHEET, None)
         fallback_results, fallback_mismatches = _extract_matching_results(fallback_sheets)
         if fallback_results:
             return fallback_results, fallback_mismatches
@@ -298,7 +482,13 @@ def _values_equal(a, b):
     return str(a) == str(b)
 
 
-def _load_all_excel_curves(data_sheets_dir, algo_configs=None, formatted_sheets: bool = False):
+def _load_all_excel_curves(
+    data_sheets_dir,
+    algo_configs=None,
+    *,
+    global_config: dict[str, Any] | None = None,
+    formatted_sheets: bool = False,
+):
     """Load all .xlsx files from data_sheets_dir (non-recursive).
 
     algo_configs: dict mapping algo name (e.g. "REINFORCE", "DQN") to its config dict.
@@ -306,6 +496,10 @@ def _load_all_excel_curves(data_sheets_dir, algo_configs=None, formatted_sheets:
     like ``REINFORCE.xlsx`` or ``DQN.xlsx`` are matched.
     Sheets are filtered by HP value matching and labels are built using legend_parameters,
     both delegated to _load_results_from_excel.
+
+    When ``global_config`` is provided, each workbook's project-config metadata
+    sheet must match the running global/algo config; files that don't match
+    are silently skipped (with a message).
 
     Returns a list of dicts: [{curve_label, learning_curve, learning_curve_std, timesteps, source_file}, ...]
     """
@@ -316,8 +510,22 @@ def _load_all_excel_curves(data_sheets_dir, algo_configs=None, formatted_sheets:
         algo_prefix = os.path.splitext(basename)[0].upper()
         algo_config = (algo_configs or {}).get(algo_prefix)
         try:
-            results, _ = _load_results_from_excel(filepath, algo_config, formatted_sheets=formatted_sheets)
+            results, mismatches = _load_results_from_excel(
+                filepath,
+                algo_config,
+                global_config=global_config,
+                formatted_sheets=formatted_sheets,
+            )
         except Exception:
+            continue
+        if global_config is not None and not results and mismatches:
+            parts = []
+            for param, (sheet_val, cfg_val) in mismatches.items():
+                parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
+            print(
+                f"[{algo_prefix}] Skipping '{basename}' - project-config mismatch: "
+                + "; ".join(parts)
+            )
             continue
         for entry in results:
             entry["source_file"] = basename
@@ -636,6 +844,102 @@ def _build_a2c_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     return setting_jobs
 
 
+def _build_ppo_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
+                    max_episode_length, base_seed):
+    cfg = algo_config
+    gammas, actor_learning_rates, actor_architectures, legend = _parse_pg_config(cfg)
+    critic_learning_rates = np.atleast_1d(np.asarray(cfg.get("critic_lr", np.array([0.001])), dtype=np.float32))
+    raw_critic_nn = cfg.get("critic_hidden_nn", [[64, 64]])
+    if isinstance(raw_critic_nn, np.ndarray) and raw_critic_nn.ndim == 1:
+        critic_architectures = [raw_critic_nn]
+    elif isinstance(raw_critic_nn, list) and len(raw_critic_nn) > 0 and not isinstance(raw_critic_nn[0], (list, np.ndarray)):
+        critic_architectures = [np.asarray(raw_critic_nn, dtype=np.int32)]
+    else:
+        critic_architectures = [np.asarray(arch, dtype=np.int32) for arch in raw_critic_nn]
+    gae_lambdas = np.atleast_1d(np.asarray(cfg.get("gae_lambda", np.array([0.95])), dtype=np.float32))
+    clip_epsilons = np.atleast_1d(np.asarray(cfg.get("clip_epsilon", np.array([0.2])), dtype=np.float32))
+    n_epochs_sweep = np.atleast_1d(np.asarray(cfg.get("n_epochs", np.array([4])), dtype=np.int32))
+    entropy_coefs = np.atleast_1d(np.asarray(cfg.get("entropy_coef", np.array([0.01])), dtype=np.float32))
+    value_coefs = np.atleast_1d(np.asarray(cfg.get("value_coef", np.array([0.5])), dtype=np.float32))
+
+    setting_jobs = []
+    for gamma_val in gammas:
+        gamma_val = float(gamma_val)
+        for actor_nn in actor_architectures:
+            actor_nn = np.asarray(actor_nn, dtype=np.int32)
+            for actor_lr_val in actor_learning_rates:
+                actor_lr_val = float(actor_lr_val)
+                for critic_nn in critic_architectures:
+                    critic_nn = np.asarray(critic_nn, dtype=np.int32)
+                    for critic_lr_val in critic_learning_rates:
+                        critic_lr_val = float(critic_lr_val)
+                        for gae_lambda_val in gae_lambdas:
+                            gae_lambda_val = float(gae_lambda_val)
+                            for clip_eps_val in clip_epsilons:
+                                clip_eps_val = float(clip_eps_val)
+                                for n_epochs_val in n_epochs_sweep:
+                                    n_epochs_val = int(n_epochs_val)
+                                    for ent_coef_val in entropy_coefs:
+                                        ent_coef_val = float(ent_coef_val)
+                                        for val_coef_val in value_coefs:
+                                            val_coef_val = float(val_coef_val)
+                                            iter_cfg = {
+                                                **cfg,
+                                                "gamma": gamma_val,
+                                                "actor_lr": actor_lr_val,
+                                                "actor_hidden_nn": actor_nn,
+                                                "critic_lr": critic_lr_val,
+                                                "critic_hidden_nn": critic_nn,
+                                                "gae_lambda": gae_lambda_val,
+                                                "clip_epsilon": clip_eps_val,
+                                                "n_epochs": n_epochs_val,
+                                                "entropy_coef": ent_coef_val,
+                                                "value_coef": val_coef_val,
+                                            }
+                                            label_parts = ["PPO"] + _build_legend_parts(legend, iter_cfg)
+                                            curve_label = ", ".join(label_parts)
+                                            setting_jobs.append({
+                                                "curve_label": curve_label,
+                                                "method": "ppo",
+                                                "kwargs": dict(
+                                                    method="ppo",
+                                                    n_repetitions=n_repetitions,
+                                                    n_timesteps=n_timesteps,
+                                                    eval_interval=eval_interval,
+                                                    max_episode_length=max_episode_length,
+                                                    actor_lr=actor_lr_val,
+                                                    critic_lr=critic_lr_val,
+                                                    gamma=gamma_val,
+                                                    actor_hidden_nn=actor_nn,
+                                                    critic_hidden_nn=critic_nn,
+                                                    gae_lambda=gae_lambda_val,
+                                                    clip_epsilon=clip_eps_val,
+                                                    n_epochs=n_epochs_val,
+                                                    entropy_coef=ent_coef_val,
+                                                    value_coef=val_coef_val,
+                                                    base_seed=base_seed,
+                                                    plot_smoothing_window=1,
+                                                ),
+                                                "hyperparams": {
+                                                    "n_repetitions": n_repetitions,
+                                                    "n_timesteps": n_timesteps,
+                                                    "eval_interval": eval_interval,
+                                                    "max_episode_length": max_episode_length,
+                                                    "actor_lr": actor_lr_val,
+                                                    "critic_lr": critic_lr_val,
+                                                    "gamma": gamma_val,
+                                                    "actor_hidden_nn": str(actor_nn.tolist()),
+                                                    "critic_hidden_nn": str(critic_nn.tolist()),
+                                                    "gae_lambda": gae_lambda_val,
+                                                    "clip_epsilon": clip_eps_val,
+                                                    "n_epochs": n_epochs_val,
+                                                    "entropy_coef": ent_coef_val,
+                                                    "value_coef": val_coef_val,
+                                                },
+                                            })
+    return setting_jobs
+
+
 def _build_sac_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                     max_episode_length, base_seed):
     cfg = algo_config
@@ -939,7 +1243,11 @@ def _run_dqn_one_rep(trial_common: dict[str, Any], run_seed: int, rep_index: int
 
 def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eval_interval,
                           max_episode_length, base_seed,
-                          setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None],
+    setting_results: list[
+        tuple[np.ndarray, np.ndarray, np.ndarray]
+        | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        | None
+    ],
                           tsp_matrix=None):
     """Run all pending (setting × rep) tasks in a single flat ProcessPoolExecutor.
 
@@ -948,11 +1256,7 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
     Progress bars mirror the current per-rep format; a (S{n}) suffix is added when
     more than one setting is running simultaneously.
     """
-    from multiprocessing import Manager
-    from concurrent.futures import ProcessPoolExecutor
-    from tqdm import tqdm
     from functions import _run_single_repetition
-    import time as _time
 
     total_tasks = len(pending_settings) * n_repetitions
     multi = len(pending_settings) > 1
@@ -1006,6 +1310,11 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                             auto_tune_alpha=bool(kw.get("auto_tune_alpha", True)),
                             target_entropy_ratio=float(kw.get("target_entropy_ratio", 0.98)),
                             tau=float(kw.get("tau", 0.005)),
+                            gae_lambda=float(kw.get("gae_lambda", 0.95)),
+                            clip_epsilon=float(kw.get("clip_epsilon", 0.2)),
+                            n_epochs=int(kw.get("n_epochs", 4)),
+                            entropy_coef=float(kw.get("entropy_coef", 0.01)),
+                            value_coef=float(kw.get("value_coef", 0.5)),
                         )
                     futures[future] = (sp, r)
 
@@ -1019,7 +1328,7 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                         desc=f"{m} Rep {r + 1}/{n_repetitions}{suffix}",
                         unit="step",
                         position=sp * n_repetitions + r,
-                        leave=True,
+                        leave=False,
                         dynamic_ncols=True,
                         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
                     )
@@ -1042,22 +1351,30 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                             rem = n_timesteps - pbars[(sp, r)].n
                             if rem > 0:
                                 pbars[(sp, r)].update(rem)
-                    _time.sleep(0.25)
+                    time.sleep(0.25)
             finally:
                 for pb in pbars.values():
                     pb.close()
                 print()
-                clear_terminal_if_needed()
 
     for sp, (global_idx, _) in enumerate(pending_settings):
-        returns_list = [np.asarray(rep_results[(sp, r)][0], dtype=np.float32)
-                        for r in range(n_repetitions)]
+        # returns_list[rep] is the learning curve collected for that repetition.
+        returns_list = [
+            np.asarray(rep_results[(sp, r)][0], dtype=np.float32)
+            for r in range(n_repetitions)
+        ]
+        # Assume all reps share the same timesteps; take rep 0 as canonical.
         ts = np.asarray(rep_results[(sp, 0)][1], dtype=np.int32)
-        all_ret = np.array(returns_list)
-        lc_mean = np.mean(all_ret, axis=0)
-        lc_std = (np.std(all_ret, axis=0, ddof=1) if len(returns_list) > 1
-                  else np.zeros_like(lc_mean))
-        setting_results[global_idx] = (lc_mean, lc_std, ts)
+        raw_returns = np.asarray(returns_list, dtype=np.float32)  # (n_repetitions, n_eval_points)
+
+        lc_mean = np.mean(raw_returns, axis=0)
+        lc_std = (
+            np.std(raw_returns, axis=0, ddof=1)
+            if len(returns_list) > 1
+            else np.zeros_like(lc_mean)
+        )
+        # Store raw per-repetition learning curves as 4th tuple element.
+        setting_results[global_idx] = (lc_mean, lc_std, ts, raw_returns)
 
 
 # ── DQN repetitions via assignment2_repo ──────────────────────────────────────────────
@@ -1334,32 +1651,70 @@ def _next_setting_sheet_name(workbook) -> str:
 
 
 def _rows_from_result(result: tuple[np.ndarray, np.ndarray, np.ndarray]) -> list[list[Any]]:
-    """Convert a result tuple into a row-wise table for Excel writing."""
+    """Convert (learning_curve_mean, learning_curve_std, timesteps) into (t, mean, std) rows."""
     learning_curve, learning_curve_std, timesteps = result
-    rows = []
+    rows: list[list[Any]] = []
     for timestep, mean_value, std_value in zip(timesteps, learning_curve, learning_curve_std):
         rows.append([timestep, mean_value, std_value])
     return rows
 
 
-def _build_headers(job_hyperparams: dict[str, Any]) -> list[str]:
+def _build_headers(job_hyperparams: dict[str, Any], *, n_repetitions: int = 0) -> list[str]:
     """Build the Excel column headers for a saved setting."""
+    rep_headers = [f"rep_{i + 1}" for i in range(int(n_repetitions))]
     return [
         "timestep",
         "learning_curve_mean",
         "learning_curve_std",
+        *rep_headers,
         *[str(key) for key in job_hyperparams.keys()],
         "curve_label",
     ]
 
 
-def _build_rows(job_hyperparams: dict[str, Any], curve_label: str, result: tuple[np.ndarray, np.ndarray, np.ndarray]) -> list[list[Any]]:
-    """Build the Excel rows for a single setting sheet."""
-    base_rows = _rows_from_result(result)
+def _build_rows(
+    job_hyperparams: dict[str, Any],
+    curve_label: str,
+    result: tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> list[list[Any]]:
+    """Build the Excel rows for a single setting sheet.
+
+    - If raw per-repetition learning curves are provided (4-tuple), writes rep_1..rep_n columns.
+    - Hyperparameter columns and curve_label are written only on the first timestep row.
+    """
+    learning_curve, learning_curve_std, timesteps = result[0], result[1], result[2]
+    raw_returns = result[3] if len(result) == 4 else None
+
+    base_rows = _rows_from_result((learning_curve, learning_curve_std, timesteps))
     hyperparam_values = [_value_to_text(value) for value in job_hyperparams.values()]
+    n_hps = len(hyperparam_values)
+
+    if raw_returns is None:
+        # Keep column alignment even when raw per-rep curves are not available.
+        # rep_* columns are still part of the header, so we must emit exactly
+        # n_repetitions placeholder values.
+        n_repetitions = int(job_hyperparams.get("n_repetitions", 0) or 0)
+        raw_returns_arr = None
+    else:
+        n_repetitions = int(np.asarray(raw_returns).shape[0])
+        raw_returns_arr = np.asarray(raw_returns, dtype=np.float32)
+
     rows: list[list[Any]] = []
-    for timestep, mean_value, std_value in base_rows:
-        rows.append([timestep, mean_value, std_value, *hyperparam_values, curve_label])
+    for row_idx, (timestep, mean_value, std_value) in enumerate(base_rows):
+        if raw_returns_arr is None:
+            rep_values = [None] * n_repetitions
+        else:
+            rep_values = [raw_returns_arr[rep_idx, row_idx] for rep_idx in range(n_repetitions)]
+
+        if row_idx == 0:
+            hp_values_row = hyperparam_values
+            curve_label_row = curve_label
+        else:
+            hp_values_row = [None] * n_hps
+            curve_label_row = None
+
+        rows.append([timestep, mean_value, std_value, *rep_values, *hp_values_row, curve_label_row])
+
     return rows
 
 
@@ -1404,8 +1759,43 @@ def _parse_sheet_entry(worksheet, *, formatted_sheets: bool = False) -> dict[str
     except Exception:
         return None
 
+    # Extract per-repetition learning curves (rep_1..rep_n) when present.
+    # These must not participate in hyperparam signatures/matching.
+    rep_headers: list[str] = []
+    for header in headers:
+        if (
+            isinstance(header, str)
+            and header.startswith("rep_")
+            and header[len("rep_"):].isdigit()
+        ):
+            rep_headers.append(header)
+    rep_headers.sort(key=lambda h: int(h[len("rep_"):]))
+    raw_returns: np.ndarray | None = None
+    if rep_headers:
+        try:
+            rep_arrays: list[np.ndarray] = []
+            for h in rep_headers:
+                values = column_data[h]
+                rep_values = [
+                    float(v) if v not in (None, "") else np.nan
+                    for v in values
+                ]
+                rep_arrays.append(np.asarray(rep_values, dtype=np.float32))
+            raw_returns = np.stack(rep_arrays, axis=0)  # (n_repetitions, n_points)
+            if not np.any(np.isfinite(raw_returns)):
+                raw_returns = None
+        except Exception:
+            raw_returns = None
+
     hyperparams: dict[str, Any] = {}
     for header in headers:
+        if (
+            isinstance(header, str)
+            and header.startswith("rep_")
+            and header[len("rep_"):].isdigit()
+        ):
+            continue  # rep_* must not participate in hyperparam signatures/matching
+
         if header in required or header == "curve_label":
             continue
         values = column_data[header]
@@ -1422,6 +1812,7 @@ def _parse_sheet_entry(worksheet, *, formatted_sheets: bool = False) -> dict[str
         "timesteps": timesteps,
         "curve_label": curve_label,
         "hyperparams": hyperparams,
+        "raw_returns": raw_returns,
     }
 
 
@@ -1469,18 +1860,45 @@ def save_algorithm_workbook(
     algo_name: str,
     setting_jobs: list[dict[str, Any]],
     setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None],
+    *,
+    global_config: dict[str, Any] | None = None,
+    algo_config: dict[str, Any] | None = None,
     format_sheets: bool = False,
 ) -> str:
-    """Save or append settings into an algorithm workbook."""
+    """Save or append settings into an algorithm workbook.
+
+    When ``global_config`` / ``algo_config`` are supplied, a hidden metadata
+    sheet (``__project_config__``) is written so future loads can verify the
+    workbook was produced with matching settings. If an existing workbook on
+    disk has incompatible metadata, its previous entries are discarded and the
+    file is overwritten with the current run's data.
+    """
     os.makedirs(dir_path, exist_ok=True)
     filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
 
     existing_entries: list[dict[str, Any]] = []
     if os.path.isfile(filepath):
-        try:
-            existing_entries, _ = load_algorithm_workbook(filepath, formatted_sheets=format_sheets)
-        except Exception:
-            existing_entries = []
+        config_ok = True
+        if global_config is not None or algo_config is not None:
+            project_mismatches = _verify_project_config(
+                filepath,
+                global_config or {},
+                algo_config or {},
+            )
+            if project_mismatches:
+                config_ok = False
+                parts = []
+                for param, (sheet_val, cfg_val) in project_mismatches.items():
+                    parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
+                print(
+                    f"[{algo_name}] Existing workbook config differs from running project; "
+                    f"discarding previous data. Reason(s): " + "; ".join(parts)
+                )
+        if config_ok:
+            try:
+                existing_entries, _ = load_algorithm_workbook(filepath, formatted_sheets=format_sheets)
+            except Exception:
+                existing_entries = []
 
     existing_signatures: set[tuple[tuple[str, Any], ...]] = set()
     for entry in existing_entries:
@@ -1496,11 +1914,17 @@ def save_algorithm_workbook(
         if job_signature in existing_signatures:
             continue
 
-        learning_curve, learning_curve_std, timesteps = result
+        raw_returns = None
+        if isinstance(result, tuple) and len(result) == 4:
+            learning_curve, learning_curve_std, timesteps, raw_returns = result
+        else:
+            learning_curve, learning_curve_std, timesteps = result
+
         all_entries.append({
             "learning_curve": learning_curve,
             "learning_curve_std": learning_curve_std,
             "timesteps": timesteps,
+            "raw_returns": raw_returns,
             "curve_label": job["curve_label"],
             "hyperparams": job["hyperparams"],
         })
@@ -1511,6 +1935,9 @@ def save_algorithm_workbook(
     default_sheet = workbook.active
     if default_sheet is not None:
         workbook.remove(default_sheet)
+
+    if global_config is not None or algo_config is not None:
+        _write_project_config_sheet(workbook, global_config or {}, algo_config or {})
 
     if not all_entries:
         worksheet = workbook.create_sheet(title=_next_setting_sheet_name(workbook))
@@ -1531,12 +1958,30 @@ def save_algorithm_workbook(
     else:
         for index, entry in enumerate(all_entries, start=1):
             worksheet = workbook.create_sheet(title=f"Setting_{index:03d}")
-            headers = _build_headers(entry["hyperparams"])
-            rows = _build_rows(entry["hyperparams"], entry["curve_label"], (
-                entry["learning_curve"],
-                entry["learning_curve_std"],
-                entry["timesteps"],
-            ))
+
+            try:
+                n_reps = int(float(entry["hyperparams"].get("n_repetitions", 0)))
+            except Exception:
+                n_reps = 0
+
+            headers = _build_headers(entry["hyperparams"], n_repetitions=n_reps)
+
+            raw_returns = entry.get("raw_returns")
+            if raw_returns is not None:
+                result_tuple = (
+                    entry["learning_curve"],
+                    entry["learning_curve_std"],
+                    entry["timesteps"],
+                    raw_returns,
+                )
+            else:
+                result_tuple = (
+                    entry["learning_curve"],
+                    entry["learning_curve_std"],
+                    entry["timesteps"],
+                )
+
+            rows = _build_rows(entry["hyperparams"], entry["curve_label"], result_tuple)
             if format_sheets:
                 _format_excel(
                     worksheet,

@@ -97,7 +97,7 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 5
+    n_cities = 8
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -137,29 +137,49 @@ def Test_TSP():
     
     #################[ Global Parameters ]################
     global_config = {
-        "n_repetitions": 1,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
-        "UNUSED_CPU_CORES": 2,                # Number of CPU cores to leave free (not used for training). Default: 2.
+        # General experiment parameters
+        "MIN_UNUSED_CPU_CORES": 3,                # Number of CPU cores to leave free (not used for training). Default: 2.
+        # Statistics analysis parameters
+        "n_repetitions": 7,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.       
+        """ k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
+            The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
+             `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
+        """
+        "k_order_aggregation_methods": {            # Master cartesian dimension. False entries skip their branch. [False] only ⇒ no k-order curves (ordinary n_repetitions mean is used instead).
+            "enabled": [True],               # "inclusion" ⇒ mean only the reps selected by the k-order method; "exclusion" ⇒ mean the complement (reps NOT in the selected set). Applied to k_order_* methods only.
+            "inclusion_or_exclusion_mode": ["inclusion", "exclusion"],      # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
+            "ordering_timesteps": [1e5],            # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
+            "mean": [False],                        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
+            "k_order_max": ([False], [1, 5]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
+            "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
+            "k_order_median": ([False], [3]),
+            # (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...]):
+            #   Cluster the per-rep values at the ordering_timestep into N proximity clusters via data_cluster() in functions.py.
+            #   Each inner pair is cartesian-expanded: every (num_clusters, cluster_choice) combo produces one curve.
+            #   cluster_choice ∈ {"min","max","median"} selects which sorted cluster's rep_numbers feed the aggregation.
+            "k_order_cluster": ([True], [([3], "min")]),
+        },
         # Plotting parameters
         "benchmark_curve": 1,               # Default: 1, choose one: 1 or 2 for the benchmark CSV (BaselineDataCartPole_run1.csv or BaselineDataCartPole_run2.csv).
         "benchmark_name": "Baseline",
         "plot_smoothing_window": [1, 101, 201, 251, 351],  # Use multiple values to plot multiple curves. Default: [1, 51, 101, 201, 251, 301]. Set to [1] to skip smoothing.
         "curve_confidence_interval": 0.95,   # Curve shading confidence interval. Default: 0.95. Set to 0 to skip CI shading.
         "curve_shaded_area_opacity": 0.05,  # Opacity of the shaded area for confidence intervals. Default: 0.05 (5% opacity).
-        "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         "curve_plot": True,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
+        "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 500000,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 1e6,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Policy
         "eval_interval": 250,
-        "eval_episodes": 3,                 # Number of episodes to run for evaluation at each eval_interval.
+        "n_eval_episodes": 5,                 # Number of episodes to run for evaluation at each eval_interval.
         # Algorithm selection
-        "baseline_model": "SAC",         # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
-        # Using trained-model parameters (appended the result to the DP equivalency table)
+        "baseline_model": "PPO",            # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", "PPO", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
+        # Using after-training trained-model parameters (appended the result to the DP equivalency table)
         "n_use_trained_model": 10,                  # Episode runs per matrix (det / expected / stochastic) loop.
         "action_selection_method": "sample",        # "argmax" (greedy) or "sample" (categorical sampling).
         "trained_model_reseed_seed": None,         # Seed passed to dp_env.reseed_noise() before the stochastic-matrix loop.
@@ -223,18 +243,18 @@ def Test_TSP():
     # ------------- End A2C hyperparameters -----------
 
     # ------------- Algorithm Type: SAC hyperparameters (optimal) ----
-    include_SAC_in_training = True
+    include_SAC_in_training = False
     sac_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
         "actor_lr": [0.0003],                  # actor learning rate(s) to sweep
-        "actor_hidden_nn": [[64, 64],[128, 128]],         # list of NN architectures to sweep for policy network
+        "actor_hidden_nn": [[64, 64]], #[[64, 64],[128, 128]],         # list of NN architectures to sweep for policy network
         "critic_lr": [0.0003],                 # critic learning rate(s) to sweep
         "critic_hidden_nn": [[64, 64]], #[[128, 128]],      # list of NN architectures to sweep for Q-value network
         "TN_step": [1], #[10],                       # target-network hard-sync period (in trajectories). TN_step<=1 ⇒ Polyak (soft) updates via tau.
-        "alpha": [1,5,0.2], #[0.2],                        # entropy temperature initial value
-        "alpha_lr": [0.05], #[3e-4], #[0.001],                   # learning rate for auto-tuned alpha
+        "alpha": [0.2], #[1,5,0.2],                         # entropy temperature initial value
+        "alpha_lr": [3e-3], #[0.001], [0.05],                   # learning rate for auto-tuned alpha
         "auto_tune_alpha": [True],             # if True, alpha is learned with target entropy = ratio * log(n_actions)
-        "target_entropy_ratio": [0.98],#[0.98],       # target entropy ratio for alpha auto-tuning (must be <= 1.0)
+        "target_entropy_ratio": [0.01], #[0.98],       # target entropy ratio for alpha auto-tuning (must be <= 1.0)
         "tau": [0.005],                        # Polyak averaging coefficient for soft target updates (used when TN_step<=1)
         "legend_parameters": {                 # [plot label, show flag]
             "gamma": [r"$\gamma$: ", False],
@@ -251,6 +271,34 @@ def Test_TSP():
         },
     }
     # ------------- End SAC hyperparameters -----------
+
+    # ------------- Algorithm Type: PPO hyperparameters (optimal) ----
+    include_PPO_in_training = True
+    ppo_config = {
+        "gamma": [0.99],                       # list of discount factors to sweep
+        "actor_lr": [0.0003],                  # actor learning rate(s) to sweep
+        "actor_hidden_nn": [[64, 64]],         # list of NN architectures to sweep for policy network
+        "critic_lr": [0.001],                  # critic learning rate(s) to sweep
+        "critic_hidden_nn": [[128, 128]],      # list of NN architectures to sweep for value network
+        "gae_lambda": [0.95],                  # GAE lambda
+        "clip_epsilon": [0.2],                 # PPO clip parameter
+        "n_epochs": [4],                       # number of update epochs per trajectory
+        "entropy_coef": [0.01],                # entropy bonus weight
+        "value_coef": [0.5],                   # value-loss weight
+        "legend_parameters": {                 # [plot label, show flag]
+            "gamma": [r"$\gamma$: ", False],
+            "actor_lr": [r"Actor $\alpha$: ", True],
+            "critic_lr": [r"Critic $\beta$: ", False],
+            "actor_hidden_nn": [r"Actor NN: ", True],
+            "critic_hidden_nn": [r"Critic NN: ", False],
+            "gae_lambda": [r"$\lambda_{GAE}$: ", True],
+            "clip_epsilon": [r"clip $\epsilon$: ", True],
+            "n_epochs": [r"epochs: ", True],
+            "entropy_coef": [r"ent coef: ", False],
+            "value_coef": [r"val coef: ", False],
+        },
+    }
+    # ------------- End PPO hyperparameters -----------
 
     # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
     # ------------- Algorithm: DQN hyperparameters (optimal) ----
@@ -312,12 +360,14 @@ def Test_TSP():
             include_A2C_in_training = True
         elif _baseline_upper == "SAC":
             include_SAC_in_training = True
+        elif _baseline_upper == "PPO":
+            include_PPO_in_training = True
         elif _baseline_upper == "DQN":
             include_DQN_in_training = True
         elif _baseline_upper != "NONE":
             raise ValueError(
                 f"Unknown baseline_model '{_baseline_model}'. "
-                "Use one of: REINFORCE, AC, A2C, SAC, DQN, NONE (or None)."
+                "Use one of: REINFORCE, AC, A2C, SAC, PPO, DQN, NONE (or None)."
             )
 
     experiments = []
@@ -329,6 +379,8 @@ def Test_TSP():
         experiments.append("A2C")
     if include_SAC_in_training:
         experiments.append("SAC")
+    if include_PPO_in_training:
+        experiments.append("PPO")
     if include_DQN_in_training:
         experiments.append("DQN")
 
@@ -339,6 +391,7 @@ def Test_TSP():
         ac_config=ac_config,
         a2c_config=a2c_config,
         sac_config=sac_config,
+        ppo_config=ppo_config,
         dqn_config=dqn_config,
     )
     print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean-dp_env.expected_stochastic_duration_matrix, "\n\n")
@@ -359,6 +412,7 @@ def Test_TSP():
             "AC": ac_config,
             "A2C": a2c_config,
             "SAC": sac_config,
+            "PPO": ppo_config,
         }
         algo_cfg_for_eval = algo_cfg_lookup.get(_baseline_upper_for_eval) or {}
         actor_hidden_nn_cfg = algo_cfg_for_eval.get("actor_hidden_nn", [[64, 64]])

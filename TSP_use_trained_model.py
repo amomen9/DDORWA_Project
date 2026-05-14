@@ -229,21 +229,33 @@ def evaluate_trained_model_on_matrices(
     model_rows = []
     eval_summary = []
     for label, name, mat, tours, costs in per_matrix:
-        valid_pairs = [(t, c) for t, c in zip(tours, costs) if len(t) == dp_env.n + 1]
-        n_valid = len(valid_pairs)
-        if valid_pairs:
-            costs_arr = np.asarray([c for _, c in valid_pairs], dtype=float)
+        # Preserve *all* repetition costs as rep_1..rep_n in the output matrix.
+        # Invalid/unfinished tours are treated as +inf for statistics.
+        rep_costs: list[float] = []
+        valid_mask: list[bool] = []
+        for t, c in zip(tours, costs):
+            is_valid = (len(t) == dp_env.n + 1)
+            valid_mask.append(is_valid)
+            rep_costs.append(float(c) if is_valid and np.isfinite(c) else float("inf"))
+
+        n_valid = int(sum(1 for v in valid_mask if v))
+
+        if n_valid > 0:
+            costs_arr = np.asarray([c for c in rep_costs if np.isfinite(c)], dtype=float)
             mean = float(np.mean(costs_arr))
             std = float(np.std(costs_arr, ddof=1)) if costs_arr.size > 1 else 0.0
-            row_costs = [_tour_cost_value(mat, t) for t, _ in valid_pairs]
-            rep_idx = int(np.argmin(row_costs))
-            rep_tour = list(valid_pairs[rep_idx][0])
+
+            rep_idx = int(np.argmin(rep_costs))
+            rep_tour = list(tours[rep_idx]) if valid_mask[rep_idx] else None
         else:
             mean = float("inf")
             std = 0.0
             rep_tour = None
 
         eval_summary.append((name, mean, std, n_valid))
+
+        # Prepare repetition columns in model_rows.
+        rep_fields = {f"rep_{i + 1}": _format_scalar_value(rep_costs[i]) for i in range(len(rep_costs))}
 
         if rep_tour is not None:
             model_rows.append({
@@ -261,6 +273,7 @@ def evaluate_trained_model_on_matrices(
                 "deterministic_individual_route_costs": _format_route_edge_costs(duration_matrix, rep_tour),
                 "uncertain_individual_route_costs": _format_route_edge_costs(expected_matrix, rep_tour),
                 "mod_route_costs": _format_route_edge_costs(mat, rep_tour),
+                **rep_fields,
             })
         else:
             model_rows.append({
@@ -278,6 +291,7 @@ def evaluate_trained_model_on_matrices(
                 "deterministic_individual_route_costs": "Not found",
                 "uncertain_individual_route_costs": "Not found",
                 "mod_route_costs": "Not found",
+                **rep_fields,
             })
 
     return model_rows, model_best_tour, eval_summary

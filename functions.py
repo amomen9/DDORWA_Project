@@ -22,6 +22,7 @@ from Helper import (
     smooth,
     _create_step_progress_bar,
     clear_terminal_if_needed,
+    get_unique_filepath,
 )
 
 
@@ -181,16 +182,225 @@ class Policy_NN(nn.Module):
 
 
 
+# ── 1-D proximity clustering for k_order_aggregation_methods ─────────────────
+
+def data_cluster(input_data, number_of_clusters, cluster_choice):
+    """Cluster a 1-D set of n_repetitions values by proximity and return the
+    rep_numbers (indices into ``input_data``) of the chosen cluster.
+
+    The clustering algorithm is the natural-breaks split: sort the values, then
+    cut the sorted sequence at the (number_of_clusters - 1) largest consecutive
+    gaps. The resulting clusters are contiguous in value and already sorted by
+    value (smallest cluster first, largest last).
+
+    Parameters
+    ----------
+    input_data : sequence of float, length n_repetitions
+        Ordered (by rep_number) per-repetition values to cluster.
+    number_of_clusters : int
+        Number of clusters. Must satisfy 1 <= number_of_clusters <= n_repetitions.
+    cluster_choice : {"min", "max", "median"}
+        "min" returns the smallest-values cluster, "max" the largest, "median"
+        the middle (index ``len(clusters)//2``) cluster.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted array of rep_numbers belonging to the chosen cluster.
+    """
+    arr = np.asarray(input_data, dtype=np.float64)
+    n = int(arr.size)
+    if not (1 <= int(number_of_clusters) <= n):
+        raise ValueError(
+            f"number_of_clusters must satisfy 1 <= k <= n_repetitions={n}, got {number_of_clusters}"
+        )
+    if cluster_choice not in ("min", "max", "median"):
+        raise ValueError(
+            f"cluster_choice must be one of 'min', 'max', 'median'; got {cluster_choice!r}"
+        )
+    k = int(number_of_clusters)
+
+    sort_idx = np.argsort(arr, kind="stable")
+    sorted_vals = arr[sort_idx]
+
+    if k == 1:
+        groups_sorted = [sort_idx]
+    elif k == n:
+        groups_sorted = [np.array([i], dtype=np.int64) for i in sort_idx]
+    else:
+        gaps = np.diff(sorted_vals)
+        # (k-1) largest gaps mark the split positions; sort ascending so np.split slices left→right.
+        split_positions = np.sort(np.argpartition(gaps, -(k - 1))[-(k - 1):]) + 1
+        groups_sorted = np.split(sort_idx, split_positions)
+
+    if cluster_choice == "min":
+        chosen = groups_sorted[0]
+    elif cluster_choice == "max":
+        chosen = groups_sorted[-1]
+    else:  # "median"
+        chosen = groups_sorted[len(groups_sorted) // 2]
+    return np.sort(np.asarray(chosen, dtype=np.int64))
+
+
+def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
+    """Expand ``k_order_aggregation_methods`` into a list of plot-curve configs.
+
+    Returns
+    -------
+    list of (label_suffix: str, rep_indices: np.ndarray)
+        Each entry produces one curve: mean over ``raw_returns[rep_indices, :]``.
+        ``label_suffix`` is "" when this is the default plain-mean fallback so
+        callers can preserve the original (no-suffix) curve label.
+
+    Falls back to a single (",", arange(n)) entry when:
+      - k_order_cfg is not a dict, OR
+      - raw_returns is None/empty (no per-rep data available), OR
+      - the cartesian expansion produces no valid curves.
+    """
+    default = [("", np.arange(int(n_repetitions), dtype=np.int64))]
+
+    if not isinstance(k_order_cfg, dict):
+        return default
+    if raw_returns is None:
+        return default
+    raw = np.asarray(raw_returns, dtype=np.float32)
+    if raw.ndim != 2 or raw.shape[0] != n_repetitions or raw.shape[1] == 0:
+        return default
+
+    def _as_list(v):
+        if isinstance(v, (list, tuple, np.ndarray)):
+            return list(v)
+        return [v]
+
+    enabled_vals = _as_list(k_order_cfg.get("enabled", [True]))
+    # Cartesian over enabled: False entries skip; we just need at least one True to do any work.
+    if not any(bool(v) for v in enabled_vals):
+        return default
+    # Number of True entries in `enabled` (cartesian dimension multiplier).
+    n_enabled_true = sum(1 for v in enabled_vals if bool(v))
+
+    inc_exc_modes = [m for m in _as_list(k_order_cfg.get("inclusion_or_exclusion_mode", ["inclusion"]))
+                     if m in ("inclusion", "exclusion")]
+    if not inc_exc_modes:
+        inc_exc_modes = ["inclusion"]
+
+    ordering_ts = [float(t) for t in _as_list(k_order_cfg.get("ordering_timesteps", []))]
+    ts_arr = np.asarray(timesteps, dtype=np.float64)
+
+    def _find_ts_idx(ot):
+        if ts_arr.size == 0:
+            return 0
+        return int(np.argmin(np.abs(ts_arr - float(ot))))
+
+    def _apply_inc_exc(rep_idx, mode):
+        if mode == "exclusion":
+            keep = np.setdiff1d(np.arange(n_repetitions, dtype=np.int64), np.asarray(rep_idx, dtype=np.int64))
+            return keep
+        return np.asarray(rep_idx, dtype=np.int64)
+
+    results = []
+
+    # `mean` sub-method: plain mean over all reps; ignores ordering_timesteps and inclusion/exclusion.
+    mean_enabled = any(bool(v) for v in _as_list(k_order_cfg.get("mean", [False])))
+    if mean_enabled:
+        for _ in range(n_enabled_true):
+            results.append(("mean", np.arange(n_repetitions, dtype=np.int64)))
+
+    # k_order_max / k_order_min / k_order_median
+    rank_methods = [
+        ("k_order_max", "max"),
+        ("k_order_min", "min"),
+        ("k_order_median", "median"),
+    ]
+    for cfg_key, op in rank_methods:
+        method_cfg = k_order_cfg.get(cfg_key)
+        if not (isinstance(method_cfg, (list, tuple)) and len(method_cfg) == 2):
+            continue
+        m_enabled_list, k_list = method_cfg
+        m_enabled_list = _as_list(m_enabled_list)
+        k_list = _as_list(k_list)
+        n_m_true = sum(1 for v in m_enabled_list if bool(v))
+        if n_m_true == 0:
+            continue
+        for ot in ordering_ts:
+            t_idx = _find_ts_idx(ot)
+            values_at_t = raw[:, t_idx]
+            order_asc = np.argsort(values_at_t, kind="stable")
+            for k in k_list:
+                k_int = int(k)
+                if k_int < 1 or k_int > n_repetitions:
+                    continue
+                if op == "max":
+                    selected = order_asc[-k_int:]
+                elif op == "min":
+                    selected = order_asc[:k_int]
+                else:  # median: k middle reps centered on the median rank
+                    mid = n_repetitions // 2
+                    half = k_int // 2
+                    lo = max(0, mid - half)
+                    hi = lo + k_int
+                    if hi > n_repetitions:
+                        hi = n_repetitions
+                        lo = hi - k_int
+                    selected = order_asc[lo:hi]
+                selected = np.sort(np.asarray(selected, dtype=np.int64))
+                for mode in inc_exc_modes:
+                    final_idx = _apply_inc_exc(selected, mode)
+                    if final_idx.size == 0:
+                        continue
+                    label = f"{cfg_key}={k_int} @{ot:g} {mode[:3]}"
+                    for _ in range(n_enabled_true * n_m_true):
+                        results.append((label, final_idx))
+
+    # k_order_cluster: (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...])
+    cluster_cfg = k_order_cfg.get("k_order_cluster")
+    if isinstance(cluster_cfg, (list, tuple)) and len(cluster_cfg) == 2:
+        c_enabled_list, pairs_list = cluster_cfg
+        c_enabled_list = _as_list(c_enabled_list)
+        n_c_true = sum(1 for v in c_enabled_list if bool(v))
+        if n_c_true > 0 and isinstance(pairs_list, (list, tuple)):
+            for ot in ordering_ts:
+                t_idx = _find_ts_idx(ot)
+                values_at_t = raw[:, t_idx]
+                for pair in pairs_list:
+                    if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                        continue
+                    k_list, choice_list = pair
+                    k_list = _as_list(k_list)
+                    choice_list = _as_list(choice_list)
+                    for k in k_list:
+                        try:
+                            k_int = int(k)
+                        except (TypeError, ValueError):
+                            continue
+                        for choice in choice_list:
+                            try:
+                                selected = data_cluster(values_at_t, k_int, str(choice))
+                            except Exception as exc:
+                                print(f"[k_order_cluster] skipping (k={k_int}, choice={choice!r}) @{ot:g}: {exc}")
+                                continue
+                            for mode in inc_exc_modes:
+                                final_idx = _apply_inc_exc(selected, mode)
+                                if final_idx.size == 0:
+                                    continue
+                                label = f"cluster k={k_int} {choice} @{ot:g} {mode[:3]}"
+                                for _ in range(n_enabled_true * n_c_true):
+                                    results.append((label, final_idx))
+
+    return results if results else default
+
+
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
-    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "SAC", "DQN"]. Case-insensitive. Must be one of these five.
+    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "SAC", "PPO", "DQN"]. Case-insensitive. Must be one of these six.
     *,
     global_config=None,
     reinforce_config=None,
     ac_config=None,
     a2c_config=None,
     sac_config=None,
+    ppo_config=None,
     dqn_config=None,
 ):
     """Orchestrate training, data loading, and plotting for all selected experiments.
@@ -209,6 +419,8 @@ def run_selected_experiments(
         A2C-specific hyperparameters. Required when "A2C" in experiments.
     sac_config : dict or None
         SAC-specific hyperparameters. Required when "SAC" in experiments.
+    ppo_config : dict or None
+        PPO-specific hyperparameters. Required when "PPO" in experiments.
     dqn_config : dict or None
         DQN-specific hyperparameters. Required when "DQN" in experiments.
     """
@@ -233,6 +445,7 @@ def run_selected_experiments(
     animation_plot = gc.get("animation_plot", False)
     raw_optimal_plot_value = gc.get("TSP_Optimal_Cost", 0.0)
     optimal_plot_value = None if raw_optimal_plot_value is None else float(raw_optimal_plot_value)
+    k_order_aggregation_methods = gc.get("k_order_aggregation_methods", None)
 
     if env is None:
         print("Env is None")
@@ -266,7 +479,7 @@ def run_selected_experiments(
     # not on the specific policy method. So averaging over algos adds no extra variation
     # beyond averaging over the n_repetitions different reseed_noise seeds.
     stochastic_duration_matrix_mean = None
-    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C", "SAC"}}
+    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C", "SAC", "PPO"}}
     if policy_algos and hasattr(env, "reseed_noise") and hasattr(env, "stochastic_duration_matrix"):
         acc = None
         for rep in range(n_repetitions):
@@ -283,6 +496,7 @@ def run_selected_experiments(
         _build_ac_jobs,
         _build_algo_filename,
         _build_dqn_jobs,
+        _build_ppo_jobs,
         _build_reinforce_jobs,
         _build_sac_jobs,
         _load_all_excel_curves,
@@ -310,6 +524,7 @@ def run_selected_experiments(
         "AC": ac_config,
         "A2C": a2c_config,
         "SAC": sac_config,
+        "PPO": ppo_config,
         "DQN": dqn_config,
     }
     all_setting_jobs = []
@@ -354,6 +569,17 @@ def run_selected_experiments(
                 raise ValueError("sac_config dict is required when SAC is included.")
             jobs = _build_sac_jobs(
                 algo_config=sac_config,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                base_seed=base_seed,
+            )
+        elif algo_upper == "PPO":
+            if ppo_config is None:
+                raise ValueError("ppo_config dict is required when PPO is included.")
+            jobs = _build_ppo_jobs(
+                algo_config=ppo_config,
                 n_repetitions=n_repetitions,
                 n_timesteps=n_timesteps,
                 eval_interval=eval_interval,
@@ -461,6 +687,7 @@ def run_selected_experiments(
                 algo_results, _mismatches = _load_results_from_excel(
                     excel_path,
                     cfg,
+                    global_config=gc,
                     formatted_sheets=formatted_sheets,
                 )
             except Exception as exc:
@@ -517,7 +744,7 @@ def run_selected_experiments(
         cpu_count = os.cpu_count() or 1
         available_workers = max(
             1,
-            cpu_count - max(0, int(os.environ.get("UNUSED_CPU_CORES", 2))),
+            cpu_count - max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2))),
         )
         total_tasks = len(pending_settings) * n_repetitions
         max_workers = min(total_tasks, available_workers)
@@ -556,6 +783,8 @@ def run_selected_experiments(
                 algo_upper,
                 jobs,
                 algo_results_to_save,
+                global_config=gc,
+                algo_config=cfg,
                 format_sheets=format_sheets,
             )
 
@@ -566,7 +795,9 @@ def run_selected_experiments(
         off = algo_job_offsets.get(baseline_algo_upper, 0)
         baseline_result = setting_results[off] if off < len(setting_results) else None
         if baseline_result is not None:
-            lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result
+            # Disk/older code may store (mean, std, timesteps), while newer runs
+            # may also include raw per-repetition returns as a 4th element.
+            lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result[:3]
             benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
             for pc in plot_configs:
@@ -588,6 +819,7 @@ def run_selected_experiments(
         all_disk_curves = _load_all_excel_curves(
             data_sheets_dir,
             algo_configs,
+            global_config=gc,
             formatted_sheets=formatted_sheets,
         )
         for curve_info in all_disk_curves:
@@ -603,100 +835,109 @@ def run_selected_experiments(
                 print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
 
 
+    def _emit_curves_for_setting(
+        *,
+        lc_mean_fallback,
+        lc_std_fallback,
+        raw_returns,
+        timesteps,
+        base_label,
+        n_for_ci_fallback,
+        curve_ls="solid",
+    ):
+        """Expand one source curve (one setting result or one extra-curve) into
+        one or more aggregated plot curves per ``k_order_aggregation_methods``
+        and draw each on every smoothing-window subplot.
+
+        ``n_for_ci_fallback`` may be ``None`` (older Excel files without per-rep
+        column data), in which case CI shading is skipped for the fallback curve.
+        For computed k-order curves the CI sample size is the size of the
+        selected rep-set itself.
+        """
+        configs = _expand_k_order_configs(
+            k_order_aggregation_methods, raw_returns, timesteps, n_repetitions
+        )
+        raw_arr = np.asarray(raw_returns, dtype=np.float32) if raw_returns is not None else None
+        for suffix, rep_idx in configs:
+            if suffix == "":
+                lc_raw = np.asarray(lc_mean_fallback, dtype=np.float32)
+                lc_std_raw = np.asarray(lc_std_fallback, dtype=np.float32)
+                n_for_ci = n_for_ci_fallback
+                label = base_label
+            else:
+                sel = raw_arr[np.asarray(rep_idx, dtype=np.int64), :]
+                lc_raw = np.mean(sel, axis=0).astype(np.float32)
+                if sel.shape[0] > 1:
+                    lc_std_raw = np.std(sel, axis=0, ddof=1).astype(np.float32)
+                else:
+                    lc_std_raw = np.zeros_like(lc_raw, dtype=np.float32)
+                n_for_ci = int(sel.shape[0])
+                label = f"{base_label} | {suffix}"
+            for pc in plot_configs:
+                window = int(pc["window"])
+                timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
+                lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_raw, window), dtype=np.float32, copy=False))
+                lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_std_raw, window), dtype=np.float32, copy=False))
+                if plot_as_cost:
+                    plot_values = -lc_w
+                else:
+                    if optimal_plot_value is None:
+                        plot_values = lc_w
+                    else:
+                        plot_values = np.minimum(lc_w, float(optimal_plot_value))
+                plot_obj = pc["plot"]
+                plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=label, ls=curve_ls)
+                if plot_values.size:
+                    pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
+                    pc["y_min"] = min(pc["y_min"], float(np.min(plot_values)))
+                if shade_ci and n_for_ci is not None:
+                    plot_obj.add_shaded_ci(
+                        timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=int(n_for_ci),
+                        alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
+                        y_lower_cap=(
+                            np.asarray(plot_values, dtype=np.float32)
+                            if optimal_plot_value is None
+                            else np.minimum(
+                                np.asarray(plot_values, dtype=np.float32),
+                                float(optimal_plot_value),
+                            ).tolist()
+                        ),
+                        y_upper_cap=(
+                            np.asarray(plot_values, dtype=np.float32)
+                            if optimal_plot_value is None
+                            else np.maximum(
+                                np.asarray(plot_values, dtype=np.float32),
+                                float(optimal_plot_value),
+                            ).tolist()
+                        ),
+                    )
+
     # ── 1. Plot current experiment settings across all smoothing windows ──
     for idx, job in enumerate(all_setting_jobs):
-        lc_raw, lc_std_raw, timesteps = setting_results[idx]
-        curve_label = job["curve_label"]
-        for pc in plot_configs:
-            window = int(pc["window"])
-            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
-            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
-            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
-            if plot_as_cost:
-                plot_values = -lc_w
-                y_cap = None
-            else:
-                if optimal_plot_value is None:
-                    plot_values = lc_w
-                    y_cap = None
-                else:
-                    plot_values = np.minimum(lc_w, float(optimal_plot_value))
-                    y_cap = float(optimal_plot_value)
-            plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label)
-            if plot_values.size:
-                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
-                pc["y_min"] = min(pc["y_min"], float(np.min(plot_values)))
-            if shade_ci:
-                plot_obj.add_shaded_ci(
-                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(), n=n_repetitions,
-                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_lower_cap=(
-                        np.asarray(plot_values, dtype=np.float32)
-                        if optimal_plot_value is None
-                        else np.minimum(
-                            np.asarray(plot_values, dtype=np.float32),
-                            float(optimal_plot_value),
-                        ).tolist()
-                    ),
-                    y_upper_cap=(
-                        np.asarray(plot_values, dtype=np.float32)
-                        if optimal_plot_value is None
-                        else np.maximum(
-                            np.asarray(plot_values, dtype=np.float32),
-                            float(optimal_plot_value),
-                        ).tolist()
-                    ),
-                )
+        res = setting_results[idx]
+        lc_raw, lc_std_raw, timesteps = res[:3]
+        raw_returns_for_idx = res[3] if isinstance(res, tuple) and len(res) >= 4 else None
+        _emit_curves_for_setting(
+            lc_mean_fallback=lc_raw,
+            lc_std_fallback=lc_std_raw,
+            raw_returns=raw_returns_for_idx,
+            timesteps=timesteps,
+            base_label=job["curve_label"],
+            n_for_ci_fallback=n_repetitions,
+            curve_ls="solid",
+        )
 
     # ── 2. Plot extra curves from other Excel files ──
     for curve_info in extra_curves:
-        lc_raw = curve_info["learning_curve"]
-        lc_std_raw = curve_info["learning_curve_std"]
-        timesteps = curve_info["timesteps"]
-        curve_label = curve_info["curve_label"]
-        for pc in plot_configs:
-            window = int(pc["window"])
-            timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
-            lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
-            lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window), dtype=np.float32, copy=False))
-            if plot_as_cost:
-                plot_values = -lc_w
-                y_cap = None
-            else:
-                if optimal_plot_value is None:
-                    plot_values = lc_w
-                    y_cap = None
-                else:
-                    plot_values = np.minimum(lc_w, float(optimal_plot_value))
-                    y_cap = float(optimal_plot_value)
-            plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps_arr.tolist(), plot_values.tolist(), label=curve_label, ls="solid")
-            if plot_values.size:
-                pc["y_max"] = max(pc["y_max"], float(np.max(plot_values)))
-                pc["y_min"] = min(pc["y_min"], float(np.min(plot_values)))
-            if shade_ci and "n_repetitions" in curve_info:
-                plot_obj.add_shaded_ci(
-                    timesteps_arr.tolist(), plot_values.tolist(), lc_std_w.tolist(),
-                    n=int(curve_info.get("n_repetitions", n_repetitions)),
-                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_lower_cap=(
-                        np.asarray(plot_values, dtype=np.float32)
-                        if optimal_plot_value is None
-                        else np.minimum(
-                            np.asarray(plot_values, dtype=np.float32),
-                            float(optimal_plot_value),
-                        ).tolist()
-                    ),
-                    y_upper_cap=(
-                        np.asarray(plot_values, dtype=np.float32)
-                        if optimal_plot_value is None
-                        else np.maximum(
-                            np.asarray(plot_values, dtype=np.float32),
-                            float(optimal_plot_value),
-                        ).tolist()
-                    ),
-                )
+        _emit_curves_for_setting(
+            lc_mean_fallback=curve_info["learning_curve"],
+            lc_std_fallback=curve_info["learning_curve_std"],
+            raw_returns=curve_info.get("raw_returns"),
+            timesteps=curve_info["timesteps"],
+            base_label=curve_info["curve_label"],
+            n_for_ci_fallback=int(curve_info["n_repetitions"]) if "n_repetitions" in curve_info else None,
+            curve_ls="solid",
+        )
 
     # ── Add benchmark + optimum to each plot ──
     for pc in plot_configs:
@@ -798,8 +1039,10 @@ def run_selected_experiments(
     new_plot_count = len(plot_entries)
     
 
+    saved_window_to_filename: dict[int, str] = {}
     for pc, filename in plot_entries:
-        pc["plot"].save(filename)
+        actual_path = pc["plot"].save(filename)
+        saved_window_to_filename[int(pc["window"])] = os.path.basename(actual_path)
         # Prevent individual smoothing-window figures from popping up;
         # keep only the combined figure (if created) for plt.show().
         try:
@@ -810,9 +1053,7 @@ def run_selected_experiments(
     combined_created = False
     # Additionally: show/save one combined figure (side-by-side subplots)
     # for smoothing windows 101 and 201, using the already-saved PNGs.
-    window_to_filename: dict[int, str] = {
-        int(pc["window"]): filename for pc, filename in plot_entries
-    }
+    window_to_filename: dict[int, str] = saved_window_to_filename
     combined_windows = [101, 201]
     if all(w in window_to_filename for w in combined_windows):
         combined_images = []
@@ -832,8 +1073,9 @@ def run_selected_experiments(
                 ax.set_title(f"Smoothing window: {w}", fontsize=10)
 
             fig_combined.tight_layout()
-            combined_filename = f"{plot_filename_tag}_w101-w201-combined.png"
+            combined_filename = f"Twin_{plot_filename_tag}_w101-w201-combined.png"
             combined_path = os.path.join(plots_dir, combined_filename)
+            combined_path = get_unique_filepath(combined_path)
             fig_combined.savefig(combined_path, dpi=300)
             combined_created = True
             print(f"Saved combined 101/201 plot to {combined_path}")
@@ -990,7 +1232,7 @@ def average_over_repetitions(
     timesteps = None
 
     cpu_count = os.cpu_count() or 1
-    unused_cores = max(0, int(os.environ.get("UNUSED_CPU_CORES", 2)))
+    unused_cores = max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2)))
     available_workers = max(1, cpu_count - unused_cores)
     parallel_workers = max(1, min(n_repetitions, available_workers))
     use_parallel = parallel_workers > 1 and n_repetitions > 1
@@ -1029,7 +1271,7 @@ def average_over_repetitions(
                         total=n_timesteps,
                         desc=f"{method.upper()} Rep {rep + 1}/{n_repetitions}",
                         position=rep,
-                        leave=True,
+                        leave=False,
                     )
                     for rep in range(n_repetitions)
                 ]
@@ -1086,7 +1328,6 @@ def average_over_repetitions(
             if timesteps is None:
                 timesteps = np.asarray(rep_timesteps, dtype=np.int32)
 
-    clear_terminal_if_needed()
     min_length = min(len(rep_returns) for rep_returns in returns_over_repetitions)
     returns_over_repetitions = [
         np.asarray(rep_returns[:min_length], dtype=np.float32)
@@ -1135,6 +1376,11 @@ def _run_single_repetition(
     auto_tune_alpha=True,
     target_entropy_ratio=0.98,
     tau=0.005,
+    gae_lambda=0.95,
+    clip_epsilon=0.2,
+    n_epochs=4,
+    entropy_coef=0.01,
+    value_coef=0.5,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
 
@@ -1220,6 +1466,36 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
         )
+    elif policy_based_method == "ppo":
+        from TSP_PPO_Agent import TSP_PPO_Agent
+        from TSP_train_PPO import run_TSP_ppo
+
+        env_rep_PPO = copy.deepcopy(env)
+        agent = TSP_PPO_Agent(
+            env_rep_PPO,
+            actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
+            actor_lr=actor_lr,
+            critic_lr=critic_lr,
+            gamma=gamma,
+            gae_lambda=gae_lambda,
+            clip_epsilon=clip_epsilon,
+            n_epochs=n_epochs,
+            entropy_coef=entropy_coef,
+            value_coef=value_coef,
+        )
+        rep_returns, rep_timesteps = run_TSP_ppo(
+            agent,
+            env_rep_PPO,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            truncation_step=max_episode_length,
+            enable_progress_bar=enable_progress_bar,
+            progress_bar_desc=f"PPO Rep {rep_index + 1}/{n_repetitions}",
+            progress_bar_position=rep_index if enable_progress_bar else None,
+            shared_step_counter=shared_step_counter,
+            reseed_noise_seed=run_seed,
+        )
     elif policy_based_method == "sac":
         from TSP_SAC_Agent import TSP_SAC_Agent
         from TSP_train_SAC import run_TSP_sac
@@ -1261,6 +1537,7 @@ def _run_single_repetition(
         "ac": "AC",
         "a2c": "A2C",
         "sac": "SAC",
+        "ppo": "PPO",
     }.get(policy_based_method)
     if _algo_ckpt_dir is not None:
         ckpt_dir = os.path.join("Checkpoints", "TSP", _algo_ckpt_dir)

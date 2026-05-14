@@ -21,19 +21,18 @@ from scipy.signal import savgol_filter
 
 def should_clear_terminal() -> bool:
     """
-    Clear terminal only in interactive TTY sessions and unless explicitly disabled.
+    Control whether we clear the terminal when tqdm bars are done.
 
-    Set environment variable DISABLE_CLEAR_TQDM_ON_DONE=1 to turn it off.
-    Set environment variable CLEAR_TQDM_ON_DONE=1 to force it even if not a TTY.
+    By default we do NOT clear the terminal, because it disrupts tqdm’s
+    per-line rendering. Use:
+    - CLEAR_TQDM_ON_DONE=1 to force clearing
+    - DISABLE_CLEAR_TQDM_ON_DONE=1 to explicitly disable clearing (backward compat)
     """
     if os.environ.get("DISABLE_CLEAR_TQDM_ON_DONE", "").strip() == "1":
         return False
     if os.environ.get("CLEAR_TQDM_ON_DONE", "").strip() == "1":
         return True
-    try:
-        return bool(getattr(sys.stdout, "isatty", lambda: False)())
-    except Exception:
-        return False
+    return False
 
 
 def clear_terminal_if_needed() -> None:
@@ -53,7 +52,7 @@ def clear_terminal_if_needed() -> None:
         pass
 
 
-def _create_step_progress_bar(total, desc, position=None, leave=True):
+def _create_step_progress_bar(total, desc, position=None, leave=False):
     """Create a tqdm progress bar with the shared project formatting."""
 
     tqdm_kwargs = {
@@ -67,6 +66,34 @@ def _create_step_progress_bar(total, desc, position=None, leave=True):
     if position is not None:
         tqdm_kwargs["position"] = int(position)
     return tqdm(**tqdm_kwargs)
+
+
+def get_unique_filepath(path: str) -> str:
+    """
+    Return a non-overwriting filepath by enumerating if `path` already exists.
+
+    Example:
+      plots/foo.png  -> plots/foo.png
+      plots/foo.png  (exists) -> plots/foo_1.png
+      plots/foo.png  (exists) -> plots/foo_2.png
+    """
+    if not isinstance(path, str) or not path:
+        raise ValueError("path must be a non-empty string")
+
+    if not os.path.exists(path):
+        return path
+
+    directory = os.path.dirname(path)
+    filename = os.path.basename(path)
+    stem, ext = os.path.splitext(filename)
+
+    for i in range(1, 100000):
+        candidate = os.path.join(directory, f"{stem}_{i}{ext}")
+        if not os.path.exists(candidate):
+            return candidate
+
+    raise RuntimeError(f"Could not find a non-overwriting filename for: {path}")
+
 
 # Begin Class LearningCurvePlot ##############################################################
 class LearningCurvePlot:
@@ -131,7 +158,10 @@ class LearningCurvePlot:
         if not os.path.isabs(name):
             os.makedirs("plots", exist_ok=True)
             output_path = os.path.join("plots", os.path.basename(name))
-        self.fig.savefig(output_path,dpi=300)
+
+        output_path = get_unique_filepath(output_path)
+        self.fig.savefig(output_path, dpi=300)
+        return output_path
 # End Class LearningCurvePlot ##############################################################
 
 

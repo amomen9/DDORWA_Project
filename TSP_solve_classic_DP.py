@@ -391,6 +391,20 @@ def _format_route_equivalency_table(
     expected_matrix : np.ndarray or None
         Matrix used as the reference for the recomputed ``Extra cost``.
     """
+    # If model_rows are appended, allow the caller to store all repetition costs
+    # as rep_1..rep_n (instead of Model Mean/Std).
+    appended_model_rows = list(model_rows) if model_rows else []
+    rep_nums: list[int] = []
+    for m_row in appended_model_rows:
+        for k in m_row.keys():
+            if not isinstance(k, str) or not k.startswith("rep_"):
+                continue
+            suffix = k[len("rep_"):]
+            if suffix.isdigit():
+                rep_nums.append(int(suffix))
+    rep_nums = sorted(set(rep_nums))
+    rep_cols = [f"rep_{n}" for n in rep_nums]
+
     headers = [
         "row",
         "Det Route",
@@ -400,8 +414,7 @@ def _format_route_equivalency_table(
         "Unc Cost",
         "Model Cost",
         "Extra cost if followed the det route",
-        "Model Mean",
-        "Model Std",
+        *rep_cols,
     ]
     if show_cost_chain:
         headers.extend(
@@ -463,8 +476,7 @@ def _format_route_equivalency_table(
             row["uncertain_cost"],
             "",  # Model Cost
             extra_str,
-            "",  # Model Mean (model-only column)
-            "",  # Model Std (model-only column)
+            *["" for _ in rep_cols],  # per-rep model costs (model-only columns)
         ]
         if show_cost_chain:
             row_cells.extend(
@@ -476,7 +488,6 @@ def _format_route_equivalency_table(
             )
         table_rows.append(row_cells)
 
-    appended_model_rows = list(model_rows) if model_rows else []
     for m_idx, m_row in enumerate(appended_model_rows):
         row_label = m_row.get("row_label", f"M{m_idx + 1}")
         extra_default = m_row.get("extra_cost", "")
@@ -490,8 +501,7 @@ def _format_route_equivalency_table(
             m_row.get("uncertain_cost", ""),
             m_row.get("model_cost", ""),
             extra_str,
-            m_row.get("model_mean", ""),
-            m_row.get("model_std", ""),
+            *[m_row.get(rep_col, "") for rep_col in rep_cols],
         ]
         if show_cost_chain:
             row_cells.extend(
@@ -508,7 +518,11 @@ def _format_route_equivalency_table(
         data_width = max((len(row[col_idx]) for row in table_rows), default=0)
         widths.append(max(1, data_width))
 
-    align_right = {0, 4, 5, 6, 7, 8, 9}
+    # Right-align numeric columns:
+    # 0 row index, 4..7 costs and extra cost, and per-rep columns immediately after 7.
+    base_right = {0, 4, 5, 6, 7}
+    rep_start_idx = 8  # after Extra cost column
+    align_right = base_right.union(set(range(rep_start_idx, rep_start_idx + len(rep_cols))))
 
     def _render_cell(text, col_idx):
         if col_idx in align_right:

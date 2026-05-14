@@ -18,7 +18,7 @@ from scipy.stats import t as t_dist
 # from statsmodels.nonparametric.kernel_regression import KernelReg
 
 
-def _create_step_progress_bar(total, desc, position=None, leave=True):
+def _create_step_progress_bar(total, desc, position=None, leave=False):
     """Create a tqdm progress bar with the shared project formatting."""
 
     tqdm_kwargs = {
