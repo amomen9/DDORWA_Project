@@ -620,8 +620,21 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
     if not inc_exc_modes:
         inc_exc_modes = ["inclusion"]
 
-    ordering_ts = [float(t) for t in _as_list(k_order_cfg.get("ordering_timesteps", []))]
     ts_arr = np.asarray(timesteps, dtype=np.float64)
+
+    # ``ordering_timesteps`` accepts the sentinel string "n_timesteps" (or an
+    # empty list, which defaults to ["n_timesteps"]) to mean the final eval
+    # point — i.e. rank reps by their value at the end of training.
+    ordering_ts_raw = _as_list(k_order_cfg.get("ordering_timesteps", []))
+    if not ordering_ts_raw:
+        ordering_ts_raw = ["n_timesteps"]
+
+    def _resolve_ordering_ts(v):
+        if isinstance(v, str) and v.strip().lower() == "n_timesteps":
+            return float(ts_arr[-1]) if ts_arr.size > 0 else 0.0
+        return float(v)
+
+    ordering_ts = [_resolve_ordering_ts(t) for t in ordering_ts_raw]
 
     def _find_ts_idx(ot):
         if ts_arr.size == 0:
@@ -799,6 +812,9 @@ def run_selected_experiments(
     
     
     assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
+
+    # Local import to avoid circular dependency (Helper -> Library -> Helper).
+    from Helper import _apply_optional_smoothing
 
     # All learning curves are plotted in *return space* (the natural RL sign):
     # rewards are negative for TSP cost-minimization (reward = -d_ij), so
@@ -1203,6 +1219,8 @@ def run_selected_experiments(
         For computed k-order curves the CI sample size is the size of the
         selected rep-set itself.
         """
+        from scipy.stats import t as t_dist
+        
         configs = _expand_k_order_configs(
             k_order_aggregation_methods, raw_returns, timesteps, n_repetitions
         )
@@ -1334,12 +1352,12 @@ def run_selected_experiments(
             margin = y_range_data / max(plot_trim_margin, 1e-12)
 
             expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-            legend_headroom = expected_legend_entries * (most_value-least_value)/10 #max(33, 30 + 7.5 * expected_legend_entries)
+            legend_headroom = expected_legend_entries * (most_value-least_value)/8 #max(33, 30 + 7.5 * expected_legend_entries)
             # Preserve the project's existing larger headroom behavior when extra
             # curves are loaded from disk.
             if extra_curves:
                 total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-                legend_headroom = total_entries * (most_value-least_value)/10 #max(90, 80 + 20 * total_entries)
+                legend_headroom = total_entries * (most_value-least_value)/8 #max(90, 80 + 20 * total_entries)
 
 
             y_lower = least_value - margin
@@ -1714,6 +1732,8 @@ class LearningCurvePlot:
         '''Add a shaded confidence band around the mean curve.
         alpha controls CI significance (e.g., 0.05 for 95% CI),
         fill_opacity controls the visual transparency of the shaded area.'''
+        from scipy.stats import t as t_dist
+        
         x_arr = np.asarray(x, dtype=np.float32)
         y_mean_arr = np.asarray(y_mean, dtype=np.float32)
         y_std_arr = np.asarray(y_std, dtype=np.float32)

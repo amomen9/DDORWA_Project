@@ -147,7 +147,7 @@ def Test_TSP():
         "k_order_aggregation_methods": {            
             "enabled": [True],                      # Master cartesian dimension. False entries skip their branch. [False] only ⇒ no k-order curves (ordinary n_repetitions mean is used instead).
             "inclusion_or_exclusion_mode": ["inclusion"],     # "inclusion" ⇒ mean only the reps selected by the k-order method; "exclusion" ⇒ mean the complement (reps NOT in the selected set). Applied to k_order_* methods only. 
-            "ordering_timesteps": [1e5],            # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
+            "ordering_timesteps": ["n_timesteps"],            # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
             "mean": [True],                        # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
             "k_order_max": ([True], [1]),        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
             "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.   
@@ -180,7 +180,7 @@ def Test_TSP():
         "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 1e5+1e4,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 2e5,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Policy

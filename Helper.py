@@ -30,7 +30,6 @@ from multiprocessing import Manager
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 from scipy.signal import savgol_filter
-from scipy.stats import t as t_dist
 from Library import LearningCurvePlot
 
 
