@@ -7,7 +7,7 @@ By Thomas Moerland
 """
 
 import os
-from functions import run_selected_experiments
+from CartPole_PolicyBased.functions import run_selected_experiments
 
 
 # ── Main experiment ───────────────────────────────────────────────────────────

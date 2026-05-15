@@ -6,13 +6,32 @@ Leiden University, The Netherlands
 By Thomas Moerland
 """
 
+"""
+Facilitation functions for the experiment pipeline.
+Contains file/Excel utility helpers and algorithm job builders.
+"""
+
+import os
+import shutil
+import time
+import ast
+import glob
+from copy import copy
+from datetime import datetime
+from functools import lru_cache
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from typing import Any, Tuple
 import numpy as np
+from openpyxl import Workbook, load_workbook
+from openpyxl.utils import get_column_letter
+import pandas as pd
+from tqdm import tqdm
+from multiprocessing import Manager
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
-import os
 from scipy.signal import savgol_filter
-from tqdm import tqdm
 from scipy.stats import t as t_dist
+
 # Import Environment lazily inside __main__ to avoid circular imports during
 # multiprocessing worker startup.
 # from statsmodels.nonparametric.kernel_regression import KernelReg
@@ -128,12 +147,6 @@ def egreedy(Qa_s, eps):
     # Sample action from this distribution
     return selected_action
 
-def softmax(x, temp):   # aka Boltzmann policy (Mentioned as Boltzmann in the assignment)
-    ''' Computes the softmax of vector x with temperature parameter 'temp' '''
-    x = x / temp # scale by temperature
-    z = x - max(x) # substract max to prevent overflow of softmax
-    selected_action = np.exp(z)/np.sum(np.exp(z)) # compute softmax
-    return selected_action
 
 def argmax(x):
     ''' Own variant of np.argmax with random tie breaking '''

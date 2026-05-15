@@ -10,8 +10,8 @@ By Thomas Moerland
 import numpy as np
 import torch
 import torch.nn as nn
-import Environment
-import functions as fn
+import CartPole_PolicyBased.Environment as Environment
+from Library import Policy_NN, Value_NN
 
 
 
@@ -33,7 +33,7 @@ class BaseAgent:
                  actor_lr=0.001, critic_lr=0.001,
                  gamma=0.99, use_critic=False, critic_type='V'):
         # Actor (policy network pi_theta)
-        self.actor = fn.Policy_NN(nn_hidden_layer_widths=actor_hidden_nn)
+        self.actor = Policy_NN(nn_hidden_layer_widths=actor_hidden_nn)
         self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=actor_lr)
 
         # Do not use critic for REINFORCE (use_critic=False), but set up critic network and optimizer if critic methods are used (AC, A2C, A3C - use_critic=True). 
@@ -44,7 +44,7 @@ class BaseAgent:
         if use_critic:
             # Critic (V_phi or Q_phi)
             output_size = 1 if critic_type == 'V' else 2  # Q outputs one value per action
-            self.critic = fn.Value_NN(nn_hidden_layer_widths=critic_hidden_nn, output_size=output_size)
+            self.critic = Value_NN(nn_hidden_layer_widths=critic_hidden_nn, output_size=output_size)
             self.critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=critic_lr)
         else:
             self.critic = None
@@ -115,13 +115,3 @@ def trained_nn_policy(model, obs):
         logit = model(state)
         prob = torch.sigmoid(logit).item()
     return int(prob >= 0.5)
-
-
-
-
-
-
-
-
-
-

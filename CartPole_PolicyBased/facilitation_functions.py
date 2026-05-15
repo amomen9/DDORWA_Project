@@ -25,7 +25,7 @@ import pandas as pd
 from tqdm import tqdm
 from multiprocessing import Manager
 
-from functions import (
+from CartPole_PolicyBased.functions import (
     LearningCurvePlot,
     smooth,
     _apply_optional_smoothing,
@@ -845,7 +845,7 @@ def _run_pending_parallel(pending_settings, n_repetitions, n_timesteps, eval_int
     Progress bars mirror the current per-rep format; a (S{n}) suffix is added when
     more than one setting is running simultaneously.
     """
-    from functions import _run_single_repetition
+    from CartPole_PolicyBased.functions import _run_single_repetition
 
     total_tasks = len(pending_settings) * n_repetitions
     multi = len(pending_settings) > 1

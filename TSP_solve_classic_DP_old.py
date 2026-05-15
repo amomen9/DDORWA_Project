@@ -20,7 +20,7 @@ import numpy as np
 
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
-from mylibrary import format_tour, subsets_of_size
+from Library import format_tour, subsets_of_size
 
 _EPS = 1e-9
 

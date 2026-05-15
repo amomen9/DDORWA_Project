@@ -14,9 +14,9 @@ import time
 
 "Import functions and classes"
 from Agent import BaseAgent
-from functions import average_over_repetitions, LearningCurvePlot, smooth
+from Library import average_over_repetitions
+from Helper import LearningCurvePlot, smooth
 from Helper import _create_step_progress_bar
-import functions as fn
 import Environment as environ
 
 
@@ -442,7 +442,7 @@ def load_data_test():
     # plt.show()
 
     "Create a figure"
-    plot = fn.LearningCurvePlot("Title test")
+    plot = LearningCurvePlot("Title test")
     plot.add_curve(timestep, mean, "AC")
     plot.add_shaded_ci(timestep, mean, std, n=0.1, alpha=0.9, fill_opacity=0.4)
     plt.show()

@@ -1,13 +1,16 @@
+"""
+library.py - Utility functions for TSP Dynamic Programming solver.
+"""
 import numpy as np
+import random
+import itertools
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import matplotlib.animation
 import torch
 import torch.nn as nn
-import numpy as np
-import Environment as environ
-import functions as fn
+
 import os
 import time
 import time as _time
@@ -17,13 +20,297 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import Manager
 import copy
-from Helper import (
-    LearningCurvePlot,
-    smooth,
-    _create_step_progress_bar,
-    clear_terminal_if_needed,
-    get_unique_filepath,
-)
+
+
+def stochasticity_distribution_sampler(lower_bound=0, upper_bound = 1, distribution_type="uniform", seed=None):
+    """Sample a value based on the given stochasticity distribution."""
+    
+    if seed is not None:
+        random.seed(seed)
+    else:
+        random.seed()
+        
+    if distribution_type == "uniform":
+        return random.uniform(lower_bound, upper_bound)
+    elif distribution_type == "normal":
+        mean = (lower_bound + upper_bound) / 2
+        stddev = (upper_bound - lower_bound) / 4  # 95% of values within bounds
+        sample = random.gauss(mean, stddev)
+        return max(lower_bound, min(sample, upper_bound))  # Clamp to bounds
+    else:
+        raise ValueError(f"Unsupported distribution type: {distribution_type}")
+    
+
+
+def generate_random_duration_matrix(n, min_durn=1, max_durn=100, symmetric=True, seed=None):
+    """Generate a random duration matrix for n cities."""
+    if seed is not None:
+        random.seed(seed)
+    else:
+        random.seed()
+        
+    duration_matrix = [[0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = int(
+                stochasticity_distribution_sampler(
+                    lower_bound=min_durn,
+                    upper_bound=max_durn + 1,
+                    distribution_type="uniform",
+                )
+            )
+            duration_matrix[i][j] = d
+            if symmetric:
+                duration_matrix[j][i] = d
+            else:
+                duration_matrix[j][i] = int(
+                    stochasticity_distribution_sampler(
+                        lower_bound=min_durn,
+                        upper_bound=max_durn + 1,
+                        distribution_type="uniform",
+                    )
+                )
+    return duration_matrix
+
+
+def generate_random_potential_uncertainty_matrix(
+    duration_matrix,
+    min_uncertainty=0.0,
+    max_uncertainty=10.0,
+    uncertainty_scale = 1.0,
+    uncertainty_symmetric=False,
+    seed=None
+    ):
+    """Generate a random uncertainty matrix for n cities."""
+    n = len(duration_matrix)
+    min_element = np.min(duration_matrix)
+    max_element = np.max(duration_matrix)
+    if seed is not None:
+        random.seed(seed)
+    else:
+        random.seed()
+        
+    unc_matrix = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            u = stochasticity_distribution_sampler(
+                lower_bound=min_element,
+                upper_bound=max_element,
+                distribution_type="uniform",
+            ) * uncertainty_scale
+            u = round(u, 2)  # Round to 2 decimal places for cleaner output
+            if u < min_uncertainty:
+                u = min_uncertainty
+            elif u > max_uncertainty:
+                u = max_uncertainty
+            unc_matrix[i][j] = u
+            if uncertainty_symmetric:
+                unc_matrix[j][i] = u
+            else:
+                u = stochasticity_distribution_sampler(
+                    lower_bound=min_element,
+                    upper_bound=max_element,
+                    distribution_type="uniform",
+                ) * uncertainty_scale
+                u = round(u, 2)  # Round to 2 decimal places for cleaner output
+                if u < min_uncertainty:
+                    u = min_uncertainty
+                elif u > max_uncertainty:
+                    u = max_uncertainty
+                unc_matrix[j][i] = u
+                
+    return unc_matrix
+
+
+def generate_dynamic_noise_matrix(
+    potential_uncertainty_matrix,
+    min_uncertainty=0.0,
+    max_uncertainty=10.0,
+    uncertainty_symmetric=False,
+    seed=None,
+):
+    """Generate a random noise matrix for n cities.
+
+    Noise for element (i,j) is sampled uniformly from [0, potential_uncertainty_matrix[i][j]]
+    and then clamped to [min_uncertainty, max_uncertainty].
+    """
+    n = len(potential_uncertainty_matrix)
+    if seed is not None:
+        random.seed(seed)
+    else:
+        random.seed()
+
+    unc_matrix = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            u = stochasticity_distribution_sampler(
+                lower_bound=0,
+                upper_bound=potential_uncertainty_matrix[i][j],
+                distribution_type="uniform",
+            )
+            u = round(u, 2)  # Round to 2 decimal places for cleaner output
+            if u < min_uncertainty:
+                u = min_uncertainty
+            elif u > max_uncertainty:
+                u = max_uncertainty
+            unc_matrix[i][j] = u
+
+            if uncertainty_symmetric:
+                unc_matrix[j][i] = u
+            else:
+                u = stochasticity_distribution_sampler(
+                    lower_bound=0,
+                    upper_bound=potential_uncertainty_matrix[j][i],
+                    distribution_type="uniform",
+                )
+                u = round(u, 2)  # Round to 2 decimal places for cleaner output
+                if u < min_uncertainty:
+                    u = min_uncertainty
+                elif u > max_uncertainty:
+                    u = max_uncertainty
+                unc_matrix[j][i] = u
+
+    return unc_matrix
+
+
+
+def format_tour(tour):
+    """Format a tour as '1→2→3→...→1' (1-indexed display)."""
+    return "→".join(str(city + 1) for city in tour)
+
+
+def tour_cost(duration_matrix, tour):
+    """Calculate total cost of a tour."""
+    return sum(duration_matrix[tour[i]][tour[i + 1]] for i in range(len(tour) - 1))
+
+
+def subsets_of_size(n, size):
+    """Generate all subset codes for subsets of {1,...,n-1} with given number of elements.
+
+    Each subset is encoded as an integer where 2**j is added for each city j in the subset.
+    City 0 is never included (it is the depot).
+    """
+    for combo in itertools.combinations(range(1, n), size):
+        subset_cities_code = 0
+        for c in combo:
+            subset_cities_code += 2**c
+        yield subset_cities_code
+
+
+def print_duration_matrix(duration_matrix):
+    """Pretty-print a duration matrix with row/column headers (1-indexed)."""
+    n = len(duration_matrix)
+    header = "     " + "".join(f"{j + 1:>6}" for j in range(n))
+    print(header)
+    print("     " + "-" * (6 * n))
+    for i in range(n):
+        row = f"{i + 1:>3} |" + "".join(f"{duration_matrix[i][j]:>6}" for j in range(n))
+        print(row)
+
+
+
+# ------------------------------------------------------------------
+# DP memory estimation helpers (moved from TSP_DP_Agent.py)
+# ------------------------------------------------------------------
+
+@staticmethod
+def dp_memory_estimation(n, method="bottom_up"):
+    """Estimate the RAM needed for the Held-Karp DP tables.
+
+    Parameters
+    ----------
+    n : int
+        Number of cities.
+    method : str
+        '"bottom_up"' or '"top_down"'.
+
+    Returns
+    -------
+    dict
+        '{"bytes": int, "MB": float, "GB": float}'
+    """
+    if n <= 2:
+        total = 0
+    elif method == "bottom_up":
+        n_subset_count = 2**n
+        # Outer list: 56-byte header + 8 bytes per pointer
+        outer_list = 56 + n_subset_count * 8
+        # Each inner list: 56-byte header + n * 8-byte pointers
+        inner_lists = n_subset_count * (56 + n * 8)
+        # Unique float objects stored in valid (S, l) cells:
+        #   sum_{k=1}^{n-1} k * C(n-1, k) = (n-1) * 2^{n-2}
+        num_floats = (n - 1) * 2**(n - 2)
+        float_objects = num_floats * 28  # CPython float is 28 bytes
+        total = outer_list + inner_lists + float_objects
+    elif method == "top_down":
+        # Number of DP states:
+        #   i=0: 2^{n-1} subsets; i=j (j>=1): 2^{n-2} subsets each
+        #   total = 2^{n-1} + (n-1)*2^{n-2} = (n+1)*2^{n-2}
+        num_states = (n + 1) * 2**(n - 2)
+        # memo dict – key: (int,int) tuple ~72 B, value: float 28 B,
+        #              dict-entry overhead ~52 B
+        memo_per = 72 + 28 + 52
+        # choices dict – key: same tuple, value: small list ~64 B,
+        #                dict-entry overhead ~52 B
+        choices_per = 72 + 64 + 52
+        total = num_states * (memo_per + choices_per)
+    else:
+        raise ValueError(f"Unknown method: {method}")
+
+    return {
+        "bytes": total,
+        "MB": round(total / (1024**2), 2),
+        "GB": round(total / (1024**3), 4),
+    }
+
+@staticmethod
+def get_free_os_memory_bytes() -> int:
+    """Best-effort free available RAM in bytes.
+
+    Prefer psutil.virtual_memory().available when available.
+    Fallback to Windows GlobalMemoryStatusEx via ctypes.
+    """
+    try:
+        import psutil  # type: ignore
+
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+
+    # Windows fallback
+    try:
+        import ctypes
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        stat = _MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(stat)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+        return int(stat.ullAvailPhys)
+    except Exception:
+        # Unknown free memory
+        return 0
+
+@staticmethod
+def should_skip_dp_due_to_memory(n: int, total_dp_runs: int, method: str = "bottom_up") -> tuple[bool, int, int]:
+    """Return (skip, needed_bytes, free_bytes)."""
+    free_bytes = get_free_os_memory_bytes()
+    per_run = dp_memory_estimation(n, method=method).get("bytes", 0)
+    needed_bytes = int(per_run) * int(max(1, total_dp_runs))
+    skip = free_bytes > 0 and needed_bytes > free_bytes
+    return skip, needed_bytes, free_bytes
+
 
 
 
@@ -556,7 +843,7 @@ def run_selected_experiments(
             acc += mat.astype(np.float64)
         stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
 
-    from facilitation_functions import (
+    from Helper import (
         _build_a2c_jobs,
         _build_ac_jobs,
         _build_algo_filename,
@@ -1126,6 +1413,7 @@ def run_selected_experiments(
             fig_combined.tight_layout()
             combined_filename = f"Twin_{plot_filename_tag}_w101-w201-combined.png"
             combined_path = os.path.join(plots_dir, combined_filename)
+            from Helper import get_unique_filepath
             combined_path = get_unique_filepath(combined_path)
             fig_combined.savefig(combined_path, dpi=300)
             combined_created = True
@@ -1148,6 +1436,7 @@ def run_selected_experiments(
             actor_lr=float(actor_lr[0]),
             gamma=gamma,
         )
+        import Environment as environ
         test_env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
         run_reinforce(agent, test_env, n_timesteps=n_timesteps,
                       eval_interval=eval_interval, truncation_step=max_episode_length)
@@ -1174,23 +1463,9 @@ def run_selected_experiments(
 
 ################[ Main Execution Block             ]################
 if __name__ == "__main__":
-    base_seed = 47
-    env=environ.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
-    plot=fn.CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
-    preview_animation = plot.test_one_episode(env=env, policy="test_policy")
-    show_curve_plots = False
-    plt.show(block=show_curve_plots)
+    pass
 ####################################################################
 
-
-def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
-    if plot_smoothing_window is None:
-        return learning_curve
-    max_window = len(learning_curve) if len(learning_curve) % 2 == 1 else len(learning_curve) - 1
-    window = min(int(plot_smoothing_window), max_window)
-    if window >= 3:
-        return smooth(learning_curve, window)
-    return learning_curve
 
 
 def trained_nn_policy(model, obs):
@@ -1200,208 +1475,6 @@ def trained_nn_policy(model, obs):
         logits = model(state)
     return int(torch.argmax(logits).item())
 
-
-def _load_benchmark_curve(
-    benchmark_curve,
-    project_eval_interval,
-    project_n_timesteps,
-    benchmark_eval_interval=250,
-    episode_return_column="Episode_Return",
-):
-    benchmark_files = {
-        1: os.path.join("Baseline data", "BaselineDataTSP_run1.csv"),
-        2: os.path.join("Baseline data", "BaselineDataTSP_run2.csv"),
-    }
-    if benchmark_curve not in benchmark_files:
-        raise ValueError("benchmark_curve must be 1 or 2.")
-
-    data = np.genfromtxt(benchmark_files[benchmark_curve], delimiter=",", names=True)
-    if data.dtype.names is None or episode_return_column not in data.dtype.names:
-        raise ValueError(
-            f"Selected benchmark file does not contain requested column '{episode_return_column}'."
-        )
-
-    env_steps = np.atleast_1d(np.asarray(data["env_step"], dtype=np.float32))
-    returns = np.atleast_1d(np.asarray(data[episode_return_column], dtype=np.float32))
-
-    if env_steps.size == 0 or returns.size == 0:
-        raise ValueError("Selected benchmark file has no usable data.")
-
-    valid_rows = np.isfinite(env_steps) & np.isfinite(returns)
-    env_steps = env_steps[valid_rows]
-    returns = returns[valid_rows]
-
-    if env_steps.size == 0:
-        raise ValueError("Selected benchmark file contains only invalid rows.")
-
-    sort_idx = np.argsort(env_steps)
-    env_steps = env_steps[sort_idx]
-    returns = returns[sort_idx]
-
-    if project_eval_interval != benchmark_eval_interval and env_steps.size >= 2:
-        normalized_steps = np.arange(
-            env_steps[0],
-            env_steps[-1] + project_eval_interval,
-            project_eval_interval,
-            dtype=np.float32,
-        )
-        normalized_steps = normalized_steps[normalized_steps <= env_steps[-1]]
-        returns = np.interp(normalized_steps, env_steps, returns).astype(np.float32)
-        env_steps = normalized_steps
-
-    in_horizon = env_steps <= float(project_n_timesteps)
-    if not np.any(in_horizon):
-        print(
-            f"[benchmark] No benchmark points fall within project_n_timesteps={project_n_timesteps}; "
-            "using the full benchmark curve instead."
-        )
-        return env_steps.astype(np.int32), returns
-
-    env_steps = env_steps[in_horizon]
-    returns = returns[in_horizon]
-    return env_steps.astype(np.int32), returns
-
-
-def average_over_repetitions(
-    method,
-    n_repetitions,
-    n_timesteps,
-    eval_interval,
-    max_episode_length,
-    actor_lr,
-    gamma,
-    actor_hidden_nn=np.array([16, 16]),
-    critic_hidden_nn=np.array([64, 64]),
-    critic_lr=0.001,
-    base_seed=42,
-    plot_smoothing_window=None,
-    return_raw=False,
-    TN_step=10,
-):
-    """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
-
-    returns_over_repetitions = []
-    timesteps = None
-
-    cpu_count = os.cpu_count() or 1
-    unused_cores = max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2)))
-    available_workers = max(1, cpu_count - unused_cores)
-    parallel_workers = max(1, min(n_repetitions, available_workers))
-    use_parallel = parallel_workers > 1 and n_repetitions > 1
-
-    if use_parallel:
-        manager = Manager()
-        step_counters = [manager.Value("i", 0) for _ in range(n_repetitions)]
-        try:
-            with ProcessPoolExecutor(max_workers=parallel_workers) as executor:
-                future_to_rep = {}
-                for rep in range(n_repetitions):
-                    run_seed = base_seed + rep
-                    future = executor.submit(
-                        _run_single_repetition,
-                        env=env,
-                        policy_based_method=method,
-                        actor_hidden_nn=actor_hidden_nn,
-                        critic_hidden_nn=critic_hidden_nn,
-                        actor_lr=actor_lr,
-                        critic_lr=critic_lr,
-                        gamma=gamma,
-                        max_episode_length=max_episode_length,
-                        n_timesteps=n_timesteps,
-                        eval_interval=eval_interval,
-                        run_seed=run_seed,
-                        rep_index=rep,
-                        n_repetitions=n_repetitions,
-                        enable_progress_bar=False,
-                        shared_step_counter=step_counters[rep],
-                        TN_step=TN_step,
-                    )
-                    future_to_rep[future] = rep
-
-                pbars = [
-                    _create_step_progress_bar(
-                        total=n_timesteps,
-                        desc=f"{method.upper()} Rep {rep + 1}/{n_repetitions}",
-                        position=rep,
-                        leave=False,
-                    )
-                    for rep in range(n_repetitions)
-                ]
-
-                done_futures = set()
-                try:
-                    while len(done_futures) < n_repetitions:
-                        for rep in range(n_repetitions):
-                            current = step_counters[rep].value
-                            delta = current - pbars[rep].n
-                            if delta > 0:
-                                pbars[rep].update(delta)
-
-                        for future in list(future_to_rep):
-                            if future not in done_futures and future.done():
-                                done_futures.add(future)
-                                rep = future_to_rep[future]
-                                rep_returns, rep_timesteps = future.result()
-                                returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
-                                if timesteps is None:
-                                    timesteps = np.asarray(rep_timesteps, dtype=np.int32)
-                                remaining = n_timesteps - pbars[rep].n
-                                if remaining > 0:
-                                    pbars[rep].update(remaining)
-
-                        _time.sleep(0.25)
-                finally:
-                    for pb in pbars:
-                        pb.close()
-                    print()
-        finally:
-            manager.shutdown()
-    else:
-        for rep in range(n_repetitions):
-            run_seed = base_seed + rep
-            rep_returns, rep_timesteps = _run_single_repetition(
-                env=env,
-                policy_based_method=method,
-                actor_hidden_nn=actor_hidden_nn,
-                critic_hidden_nn=critic_hidden_nn,
-                actor_lr=actor_lr,
-                critic_lr=critic_lr,
-                gamma=gamma,
-                max_episode_length=max_episode_length,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                run_seed=run_seed,
-                rep_index=rep,
-                n_repetitions=n_repetitions,
-                enable_progress_bar=True,
-                TN_step=TN_step,
-            )
-            returns_over_repetitions.append(np.asarray(rep_returns, dtype=np.float32))
-            if timesteps is None:
-                timesteps = np.asarray(rep_timesteps, dtype=np.int32)
-
-    min_length = min(len(rep_returns) for rep_returns in returns_over_repetitions)
-    returns_over_repetitions = [
-        np.asarray(rep_returns[:min_length], dtype=np.float32)
-        for rep_returns in returns_over_repetitions
-    ]
-    if timesteps is not None:
-        timesteps = np.asarray(timesteps[:min_length], dtype=np.int32)
-
-    all_returns = np.array(returns_over_repetitions)
-    learning_curve = np.mean(all_returns, axis=0)
-    learning_curve_std = (
-        np.std(all_returns, axis=0, ddof=1)
-        if all_returns.shape[0] > 1
-        else np.zeros_like(learning_curve)
-    )
-    learning_curve = _apply_optional_smoothing(learning_curve, plot_smoothing_window)
-    learning_curve_std = _apply_optional_smoothing(learning_curve_std, plot_smoothing_window)
-
-    if return_raw:
-        raw_returns = np.asarray(returns_over_repetitions, dtype=np.float32)
-        return learning_curve, learning_curve_std, timesteps, raw_returns
-    return learning_curve, learning_curve_std, timesteps
 
 
 def _run_single_repetition(
@@ -1612,3 +1685,105 @@ def _run_single_repetition(
         )
 
     return rep_returns, rep_timesteps
+
+
+
+# Begin Class LearningCurvePlot ##############################################################
+class LearningCurvePlot:
+
+    def __init__(self,title=None):
+        self.fig,self.ax = plt.subplots()
+        self.ax.set_xlabel('Timestep')
+        self.ax.set_ylabel('Episode Return')      
+        if title is not None:
+            self.ax.set_title(title)
+        
+    def add_curve(self, x, y, label=None, ls="solid", color=None):
+        ''' y: vector of average reward results
+        label: string to appear as label in plot legend '''
+        if label is not None and color is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls, color=color)
+        elif label is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls)
+        elif color is not None:
+            self.ax.plot(x, y, linestyle=ls, color=color)
+        else:
+            self.ax.plot(x, y, linestyle=ls)
+
+    def add_shaded_ci(self, x, y_mean, y_std, n, alpha=0.2, fill_opacity=0.15, y_lower_cap=None, y_upper_cap=None, color=None):
+        '''Add a shaded confidence band around the mean curve.
+        alpha controls CI significance (e.g., 0.05 for 95% CI),
+        fill_opacity controls the visual transparency of the shaded area.'''
+        x_arr = np.asarray(x, dtype=np.float32)
+        y_mean_arr = np.asarray(y_mean, dtype=np.float32)
+        y_std_arr = np.asarray(y_std, dtype=np.float32)
+        t_crit = t_dist.ppf(1 - alpha / 2, df=max(n - 1, 1))
+        margin = t_crit * y_std_arr / np.sqrt(max(n, 1))
+        y_lower = y_mean_arr - margin
+        y_upper = y_mean_arr + margin
+        if y_lower_cap is not None:
+            y_lower = np.maximum(y_lower, y_lower_cap)
+        if y_upper_cap is not None:
+            y_upper = np.minimum(y_upper, y_upper_cap)
+        if color is None:
+            color = self.ax.get_lines()[-1].get_color()  # match the last plotted line
+        self.ax.fill_between(x_arr, y_lower, y_upper,
+                             alpha=fill_opacity, color=color)
+    
+    def set_ylim(self,lower,upper):
+        self.ax.set_ylim(lower, upper)
+
+    def add_hline(self,height,label):
+        self.ax.axhline(height,ls='--',c='k',label=label)
+
+    def save(self,name='test.png'):
+        ''' name: string for filename of saved figure '''
+        self.ax.legend(
+            fontsize=8,
+            handlelength=1.2,
+            handletextpad=0.4,
+            borderpad=0.25,
+            labelspacing=0.25,
+            borderaxespad=0.3,
+        )
+        self.fig.tight_layout()
+        output_path = name
+        if not os.path.isabs(name):
+            os.makedirs("plots", exist_ok=True)
+            output_path = os.path.join("plots", os.path.basename(name))
+
+        from Helper import get_unique_filepath
+        output_path = get_unique_filepath(output_path)
+        self.fig.savefig(output_path, dpi=300)
+        return output_path
+# End Class LearningCurvePlot ##############################################################
+
+def egreedy(Qa_s, eps):
+    """
+    Sample one action using epsilon-greedy policy
+    Qa_s: 1D array of Q-values for current state's actions
+    eps: epsilon in the closed boundary [0,1]
+    """
+    n_A = len(Qa_s)     # number of actions
+    greedy_a = argmax(Qa_s)  # tie breaking argmax()
+    # Base probability for all actions, fill probs matrix with the same values (will not sum up to 1 yet)
+    probs = np.full(n_A, eps / n_A, dtype=float)
+    # Greedy action gets the remaining probability mass (1 - eps) plus its share of the exploration probability (eps/n_A)
+    probs[greedy_a] = 1.0 - eps * (n_A - 1) / n_A
+    selected_action = np.random.choice(n_A, p=probs)
+    # Sample action from this distribution
+    return selected_action
+
+def softmax(x, temp):   # aka Boltzmann policy (Mentioned as Boltzmann in the assignment)
+    ''' Computes the softmax of vector x with temperature parameter 'temp' '''
+    x = x / temp # scale by temperature
+    z = x - max(x) # substract max to prevent overflow of softmax
+    selected_action = np.exp(z)/np.sum(np.exp(z)) # compute softmax
+    return selected_action
+
+def argmax(x):
+    ''' Own variant of np.argmax with random tie breaking '''
+    try:
+        return np.random.choice(np.where(x == np.max(x))[0])
+    except:
+        return np.argmax(x)

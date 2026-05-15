@@ -6,7 +6,7 @@ top-down (Section 5.4, Ref: slides 19-21) approaches.
 Finds ALL optimal tours (up to a configurable limit).
 """
 
-from mylibrary import subsets_of_size, format_tour
+from Library import subsets_of_size, format_tour
 from TSP_Base_Agent import TSP_Base_Agent
 
 _EPS = 1e-9  # tolerance for floating-point cost comparison

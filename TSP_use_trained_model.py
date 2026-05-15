@@ -18,8 +18,8 @@ import os
 import numpy as np
 import torch
 
-from functions import Policy_NN
-from mylibrary import format_tour
+from Library import Policy_NN
+from Library import format_tour
 from TSP_solve_classic_DP import (
     _format_route_edge_costs,
     _format_scalar_value,

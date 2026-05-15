@@ -12,7 +12,7 @@ import sys
 import time
 import tracemalloc
 import numpy as np
-from functions import run_selected_experiments
+from Library import run_selected_experiments
 import copy
     
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -21,8 +21,8 @@ if _reconfigure is not None:
 
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
-from mylibrary import format_tour
-from mylibrary import generate_random_potential_uncertainty_matrix, generate_random_duration_matrix
+from Library import format_tour
+from Library import generate_random_potential_uncertainty_matrix, generate_random_duration_matrix
 from TSP_solve_classic_DP import (
     _build_route_equivalency_rows,
     _format_route_equivalency_table,
@@ -101,7 +101,7 @@ def Test_TSP():
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
-            duration_matrix=generate_random_duration_matrix(n=n_cities, min_durn=n_cities/2, max_durn=n_cities*5, symmetric=True, seed=None),
+            duration_matrix=generate_random_duration_matrix(n=n_cities, min_durn=n_cities//2, max_durn=n_cities*5, symmetric=True, seed=None),
             potential_uncertainty_matrix=None,
             uncertain_routes=[(1, 2),(1, 3),(1, 4)],
             uncertainty_scale=0.0,  # Relative scale of uncertainty to expected durations (e.g., 0.1 for 10% noise)
@@ -140,23 +140,23 @@ def Test_TSP():
         # General experiment parameters
         "MIN_UNUSED_CPU_CORES": 4,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Statistics analysis parameters
-        "n_repetitions": 10,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
+        "n_repetitions": 20,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
         # k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
         # The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
         # `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
-        "k_order_aggregation_methods": {            # Master cartesian dimension. False entries skip their branch. [False] only ⇒ no k-order curves (ordinary n_repetitions mean is used instead).
-            "enabled": [True],               # "inclusion" ⇒ mean only the reps selected by the k-order method; "exclusion" ⇒ mean the complement (reps NOT in the selected set). Applied to k_order_* methods only.
-            "inclusion_or_exclusion_mode": ["inclusion"],      # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
-            "ordering_timesteps": [1e5],            # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
-            "mean": [False],                        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
-            "k_order_max": ([True], [1,10]),       # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.
-            "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
-            "k_order_median": ([False], [3]),
+        "k_order_aggregation_methods": {            
+            "enabled": [True],                      # Master cartesian dimension. False entries skip their branch. [False] only ⇒ no k-order curves (ordinary n_repetitions mean is used instead).
+            "inclusion_or_exclusion_mode": ["inclusion"],     # "inclusion" ⇒ mean only the reps selected by the k-order method; "exclusion" ⇒ mean the complement (reps NOT in the selected set). Applied to k_order_* methods only. 
+            "ordering_timesteps": [1e5],            # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
+            "mean": [True],                        # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
+            "k_order_max": ([True], [1]),        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
+            "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.   
+            "k_order_median": ([False], [3]),       # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
             # (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...]):
             #   Cluster the per-rep values at the ordering_timestep into N proximity clusters via data_cluster() in functions.py.
             #   Each inner pair is cartesian-expanded: every (num_clusters, cluster_choice) combo produces one curve.
             #   cluster_choice ∈ {"min","max","median"} selects which sorted cluster's rep_numbers feed the aggregation.
-            "k_order_cluster": ([False], [([3], "min")]),
+            "k_order_cluster": ([True], [([5], "max")]),
             "legend_parameters": {                 # [plot label, show flag]
                 "enabled": [r"k-agg: ", True],
                 "inclusion_or_exclusion_mode": [r"mode: ", True],
@@ -180,7 +180,7 @@ def Test_TSP():
         "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
-        "n_timesteps": 1e4,              # Total number of training timesteps. Default: 1000000.
+        "n_timesteps": 1e5+1e4,              # Total number of training timesteps. Default: 1000000.
         "max_episode_length": dp_env.n_cities + 1,  # TSP truncation: n+1 steps cover the full tour (n-1 city visits + return to depot).
         "base_seed": 42,                    # Base seed for env and agent initialization. Each repetition will use a different seed derived from this base seed (e.g., base_seed + repetition_index).
         # Policy

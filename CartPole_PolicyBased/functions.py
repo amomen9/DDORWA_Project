@@ -4,9 +4,8 @@ import matplotlib.pyplot as visplt
 import matplotlib.animation
 import torch
 import torch.nn as nn
-import numpy as np
+
 import Environment as environ
-import functions as fn
 import os
 import time
 import time as _time
@@ -259,17 +258,6 @@ def run_selected_experiments(
         f.write(f"Start the process at: {start_human}\n")
     print(f"Included experiments: {', '.join(experiments)}\n")
 
-    from facilitation_functions import (
-        _build_a2c_jobs,
-        _build_ac_jobs,
-        _build_algo_filename,
-        _build_dqn_jobs,
-        _build_reinforce_jobs,
-        _load_all_excel_curves,
-        _load_results_from_excel,
-        _run_pending_parallel,
-        save_algorithm_workbook,
-    )
 
     # ── Validate parameters ──
     curve_confidence_interval = float(curve_confidence_interval)
@@ -636,7 +624,7 @@ def run_selected_experiments(
 if __name__ == "__main__":
     base_seed = 47
     env=environ.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
-    plot=fn.CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
+    plot=CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
     preview_animation = plot.test_one_episode(env=env, policy="test_policy")
     show_curve_plots = False
     plt.show(block=show_curve_plots)
