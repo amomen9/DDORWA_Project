@@ -814,7 +814,7 @@ def run_selected_experiments(
     assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
 
     # Local import to avoid circular dependency (Helper -> Library -> Helper).
-    from Helper import _apply_optional_smoothing
+    from .Helper1 import _apply_optional_smoothing
 
     # All learning curves are plotted in *return space* (the natural RL sign):
     # rewards are negative for TSP cost-minimization (reward = -d_ij), so
@@ -859,7 +859,7 @@ def run_selected_experiments(
             acc += mat.astype(np.float64)
         stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
 
-    from Helper import (
+    from .Helper1 import (
         _build_a2c_jobs,
         _build_ac_jobs,
         _build_algo_filename,
@@ -1352,12 +1352,12 @@ def run_selected_experiments(
             margin = y_range_data / max(plot_trim_margin, 1e-12)
 
             expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-            legend_headroom = expected_legend_entries * (most_value-least_value)/8 #max(33, 30 + 7.5 * expected_legend_entries)
+            legend_headroom = expected_legend_entries * (most_value-least_value)/5 #max(33, 30 + 7.5 * expected_legend_entries)
             # Preserve the project's existing larger headroom behavior when extra
             # curves are loaded from disk.
             if extra_curves:
                 total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-                legend_headroom = total_entries * (most_value-least_value)/8 #max(90, 80 + 20 * total_entries)
+                legend_headroom = total_entries * (most_value-least_value)/5 #max(90, 80 + 20 * total_entries)
 
 
             y_lower = least_value - margin
@@ -1431,7 +1431,7 @@ def run_selected_experiments(
             fig_combined.tight_layout()
             combined_filename = f"Twin_{plot_filename_tag}_w101-w201-combined.png"
             combined_path = os.path.join(plots_dir, combined_filename)
-            from Helper import get_unique_filepath
+            from .Helper1 import get_unique_filepath
             combined_path = get_unique_filepath(combined_path)
             fig_combined.savefig(combined_path, dpi=300)
             combined_created = True
@@ -1772,7 +1772,7 @@ class LearningCurvePlot:
             os.makedirs("plots", exist_ok=True)
             output_path = os.path.join("plots", os.path.basename(name))
 
-        from Helper import get_unique_filepath
+        from .Helper1 import get_unique_filepath
         output_path = get_unique_filepath(output_path)
         self.fig.savefig(output_path, dpi=300)
         return output_path

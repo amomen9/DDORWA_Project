@@ -97,7 +97,7 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 6
+    n_cities = 12
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -140,7 +140,7 @@ def Test_TSP():
         # General experiment parameters
         "MIN_UNUSED_CPU_CORES": 4,                # Number of CPU cores to leave free (not used for training). Default: 2.
         # Statistics analysis parameters
-        "n_repetitions": 20,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
+        "n_repetitions": 10,                 # Default: 5, run every algorithm configuration with this many random seeds and average the learning curves.
         # k_order_aggregation_methods: per-algo post-processing of the n_repetitions raw curves to produce one or more aggregated plot curves.
         # The final set of plotted curves per setting is the Cartesian product across all enabled dimensions; False entries in any
         # `enabled`-style list contribute no curve. Disable entirely with "enabled": [False] to fall back to the ordinary mean curve.
@@ -150,7 +150,7 @@ def Test_TSP():
             "ordering_timesteps": ["n_timesteps"],            # Timestep(s) at which per-rep values are read to rank/cluster the repetitions (closest eval point is used). Ignored by `mean`.
             "mean": [True],                        # Plain mean over all n_repetitions (the ordinary curve). Ignores ordering_timesteps and inclusion_or_exclusion_mode.
             "k_order_max": ([True], [1]),        # (enabled_list, k_list): mean of the top-k reps by value at each ordering_timestep. Each k in k_list produces a separate curve.
-            "k_order_min": ([True], [1]),           # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.   
+            "k_order_min": ([False], [1]),           # (enabled_list, k_list): mean of the bottom-k reps by value at each ordering_timestep.   
             "k_order_median": ([False], [3]),       # (enabled_list, k_list): mean of the k middle reps (centered on the median) by value at each ordering_timestep.
             # (enabled_list, [(num_clusters_list, cluster_choice_or_list), ...]):
             #   Cluster the per-rep values at the ordering_timestep into N proximity clusters via data_cluster() in functions.py.
@@ -177,7 +177,7 @@ def Test_TSP():
         "curve_plot": True,                # Show learning curve plot window at the end.
         "animation_plot": False,            # Show CartPole animation at the end.
         "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],  # Replace with the actual optimal cost for the given TSP instance
-        "use_existing_disk_data": False,      # Whether to use existing data (.xlsx files) from disk if exists.
+        "use_existing_disk_data": True,      # Whether to use existing data (.xlsx files) from disk if exists.
         # Environment
         "Environment": dp_env,                 # TSPEnvironment instance to use for all experiments. If None, each experiment will create its own random environment instance.    
         "n_timesteps": 2e5,              # Total number of training timesteps. Default: 1000000.
@@ -187,7 +187,7 @@ def Test_TSP():
         "eval_interval": 250,
         "n_eval_episodes": 5,                 # Number of episodes to run for evaluation at each eval_interval.
         # Algorithm selection
-        "baseline_model": "REINFORCE",            # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", "PPO", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
+        "baseline_model": "A2C",            # Choose one: "REINFORCE", "AC", "A2C", "SAC", "DQN", "PPO", or "NONE" to use as baseline for the curve plot. Default: "A2C". Set to None to skip baseline curve plotting.
         # Using after-training trained-model parameters (appended the result to the DP equivalency table)
         "n_use_trained_model": 10,                  # Episode runs per matrix (det / expected / stochastic) loop.
         "action_selection_method": "sample",        # "argmax" (greedy) or "sample" (categorical sampling).
@@ -198,15 +198,15 @@ def Test_TSP():
 
     ###############[ Training hyperparameters ]##############
     # ------------- Algorithm Type: REINFORCE hyperparameters (optimal) ----
-    include_REINFORCE_in_training = True
+    include_REINFORCE_in_training = False
     reinforce_config = {
         "gamma": [0.99],                # list of discount factors to sweep
-        "actor_lr": [0.001],            # actor learning rate(s) to sweep
+        "actor_lr": [1e-3],            # actor learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]], #[[32, 32]],   # list of NN architectures to sweep
         "legend_parameters": {          # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", True],
-            "actor_lr": [r"Actor $\alpha:$ ", True],
-            "actor_hidden_nn": [r"ActorNN: ", True],
+            "gamma": [r"$\gamma$:", True],
+            "actor_lr": [r"A-$\alpha$:", True],
+            "actor_hidden_nn": [r"A-NN:", True],
         },
     }
     # ------------- End REINFORCE hyperparameters -----------
@@ -215,20 +215,20 @@ def Test_TSP():
     include_AC_in_training = False
     ac_config = {
         "gamma": [0.99],
-        "actor_lr": [0.001],                   # 2D actor learning rate(s) to sweep
+        "actor_lr": [1e-3],                   # 2D actor learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],         # 2D list of NN architectures to sweep
-        "critic_lr": [0.001],                  # critic learning rate(s) to sweep
+        "critic_lr": [1e-3],                  # critic learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],      # critic NN architectures to sweep
         "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
         "legend_parameters": {                 # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", True],
-            "actor_lr": [r"Actor $\alpha$: ", True],
-            "actor_hidden_nn": [r"ActorNN: ", True],
-            "critic_lr": [r"Critic $\beta$: ", True],
-            "critic_hidden_nn": [r"CriticNN: ", True],
-            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
-            "TN_step": [r"TN Step: ", False],
+            "gamma": [r"$\gamma$:", True],
+            "actor_lr": [r"A-$\alpha$:", True],
+            "actor_hidden_nn": [r"A-NN:", True],
+            "critic_lr": [r"C-$\beta$:", True],
+            "critic_hidden_nn": [r"C-NN", True],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
+            "TN_step": [r"TN: ", False],
         },
     }
     # ------------- End AC hyperparameters -----------
@@ -237,20 +237,20 @@ def Test_TSP():
     include_A2C_in_training = False
     a2c_config = {
         "gamma": [1],                # list of discount factors to sweep
-        "actor_lr": [0.00035],          # policy learning rate(s) to sweep
+        "actor_lr": [3.5e-4],          # policy learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
-        "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
+        "FULL_EPISODE_UPDATES": [True, False],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
         "legend_parameters": {          # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", True],
-            "actor_lr": [r"Actor $\alpha$: ", True],
-            "critic_lr": [r"Critic $\beta$: ", True],
-            "actor_hidden_nn": [r"ActorNN: ", True],
-            "critic_hidden_nn": [r"CriticNN: ", True],
-            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
-            "TN_step": [r"TN Step: ", False],
+            "gamma": [r"$\gamma$:", True],
+            "actor_lr": [r"A-$\alpha$:", True],
+            "critic_lr": [r"C-$\beta$:", True],
+            "actor_hidden_nn": [r"A-NN:", True],
+            "critic_hidden_nn": [r"C-NN:", True],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
+            "TN_step": [r"TN:", False],
         },
     }
     # ------------- End A2C hyperparameters -----------
@@ -259,9 +259,9 @@ def Test_TSP():
     include_SAC_in_training = False
     sac_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
-        "actor_lr": [0.0003],                  # actor learning rate(s) to sweep
+        "actor_lr": [3e-4],                  # actor learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]], #[[64, 64],[128, 128]],         # list of NN architectures to sweep for policy network
-        "critic_lr": [0.0003],                 # critic learning rate(s) to sweep
+        "critic_lr": [3e-4],                 # critic learning rate(s) to sweep
         "critic_hidden_nn": [[64, 64]], #[[128, 128]],      # list of NN architectures to sweep for Q-value network
         "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [1], #[10],                       # target-network hard-sync period (in trajectories). TN_step<=1 ⇒ Polyak (soft) updates via tau.
@@ -271,18 +271,18 @@ def Test_TSP():
         "target_entropy_ratio": [0.01], #[0.98],       # target entropy ratio for alpha auto-tuning (must be <= 1.0)
         "tau": [0.005],                        # Polyak averaging coefficient for soft target updates (used when TN_step<=1)
         "legend_parameters": {                 # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", False],
-            "actor_lr": [r"Actor $\alpha$: ", True],
-            "critic_lr": [r"Critic $\beta$: ", False],
-            "actor_hidden_nn": [r"ActorNN: ", True],
-            "critic_hidden_nn": [r"CriticNN: ", False],
-            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
-            "TN_step": [r"TN Step: ", False],
-            "alpha": [r"$\alpha_{ent}$: ", True],
-            "alpha_lr": [r"$\alpha_{ent}$ lr: ", True],
-            "auto_tune_alpha": [r"Auto $\alpha$: ", False],
-            "target_entropy_ratio": [r"Target $H$ ratio: ", True],
-            "tau": [r"$\tau$: ", False],
+            "gamma": [r"$\gamma$:", False],
+            "actor_lr": [r"A-$\alpha$:", True],
+            "critic_lr": [r"C-$\beta$:", False],
+            "actor_hidden_nn": [r"A-NN:", True],
+            "critic_hidden_nn": [r"C-NN", False],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
+            "TN_step": [r"TN:", False],
+            "alpha": [r"$\alpha_{ent}$:", True],
+            "alpha_lr": [r"$\alpha_{ent}$-lr:", True],
+            "auto_tune_alpha": [r"Auto-$\alpha$:", False],
+            "target_entropy_ratio": [r"Target-$H$ ratio:", True],
+            "tau": [r"$\tau$:", False],
         },
     }
     # ------------- End SAC hyperparameters -----------
@@ -291,9 +291,9 @@ def Test_TSP():
     include_PPO_in_training = False
     ppo_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
-        "actor_lr": [0.0003],                  # actor learning rate(s) to sweep
+        "actor_lr": [3e-4],                  # actor learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],         # list of NN architectures to sweep for policy network
-        "critic_lr": [0.001],                  # critic learning rate(s) to sweep
+        "critic_lr": [1e-3],                  # critic learning rate(s) to sweep
         "critic_hidden_nn": [[128, 128]],      # list of NN architectures to sweep for value network
         "FULL_EPISODE_UPDATES": [True],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "gae_lambda": [0.95],                  # GAE lambda
@@ -302,17 +302,17 @@ def Test_TSP():
         "entropy_coef": [0.01],                # entropy bonus weight
         "value_coef": [0.5],                   # value-loss weight
         "legend_parameters": {                 # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", False],
-            "actor_lr": [r"Actor $\alpha$: ", True],
-            "critic_lr": [r"Critic $\beta$: ", False],
-            "actor_hidden_nn": [r"ActorNN: ", True],
-            "critic_hidden_nn": [r"CriticNN: ", False],
-            "FULL_EPISODE_UPDATES": [r"Full-Ep-Upd: ", False],
-            "gae_lambda": [r"$\lambda_{GAE}$: ", True],
-            "clip_epsilon": [r"clip $\epsilon$: ", True],
-            "n_epochs": [r"epochs: ", True],
-            "entropy_coef": [r"ent coef: ", False],
-            "value_coef": [r"val coef: ", False],
+            "gamma": [r"$\gamma$:", False],
+            "actor_lr": [r"A-$\alpha$:", True],
+            "critic_lr": [r"C-$\beta$:", False],
+            "actor_hidden_nn": [r"A-NN:", True],
+            "critic_hidden_nn": [r"C-NN", False],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
+            "gae_lambda": [r"$\lambda_{GAE}$:", True],
+            "clip_epsilon": [r"clip $\epsilon$:", True],
+            "n_epochs": [r"epochs:", True],
+            "entropy_coef": [r"ent coef:", False],
+            "value_coef": [r"val coef:", False],
         },
     }
     # ------------- End PPO hyperparameters -----------
@@ -322,7 +322,7 @@ def Test_TSP():
     include_DQN_in_training = False
     dqn_config = {
         "gamma": 0.99,
-        "learning_rate": [0.001],
+        "learning_rate": [1e-3],
         "nn_hidden_layer_widths": [[128, 128]],
         "exploration_method": "egreedy",
         "epsilons": [0.05],
@@ -334,30 +334,30 @@ def Test_TSP():
         "TN_active": [True],
         "TN_step": [100],
         "ER_active": [True],
-        "ER_replay_buffer_size": 80000,
+        "ER_replay_buffer_size": 8e4,
         "ER_batch_size": [64],
-        "ER_min_replay_size": 2000,
+        "ER_min_replay_size": 2e3,
         "ER_sample_train_frequency": [1],
         "ER_replay_ratio": 1.0,
         "legend_parameters": {              # [plot label, show flag]
-            "gamma": [r"$\gamma$: ", True],
-            "learning_rate": [r"$\alpha$: ", True],
-            "nn_hidden_layer_widths": [r"NN Widths: ", True],
-            "exploration_method": [r"Exp Method: ", False],
-            "epsilons": [r"$\epsilon$: ", True],
-            "epsilon_start": [r"$\epsilon$ Start: ", False],
-            "epsilon_end": [r"$\epsilon$ End: ", False],
-            "epsilon_decay": [r"$\epsilon$ decay: ", False],
-            "epsilon_decay_interval": [r"$\epsilon$ decay int: ", False],
-            "softmax_temps": [r"softmax $\tau$: ", False],
-            "TN_active": [r"TN: ", True],
-            "TN_step": [r"TN Step: ", False],
-            "ER_active": [r"ER: ", True],
-            "ER_replay_buffer_size": [r"Buff Size: ", False],
-            "ER_batch_size": [r"Batch Size: ", False],
-            "ER_min_replay_size": [r"Min Rep: ", False],
-            "ER_sample_train_frequency": [r"Train Freq: ", False],
-            "ER_replay_ratio": [r"Rep Ratio: ", False],
+            "gamma": [r"$\gamma$:", True],
+            "learning_rate": [r"$\alpha$:", True],
+            "nn_hidden_layer_widths": [r"NN Widths:", True],
+            "exploration_method": [r"Exp Method:", False],
+            "epsilons": [r"$\epsilon$:", True],
+            "epsilon_start": [r"$\epsilon$ Start:", False],
+            "epsilon_end": [r"$\epsilon$ End:", False],
+            "epsilon_decay": [r"$\epsilon$ decay:", False],
+            "epsilon_decay_interval": [r"$\epsilon$ decay int:", False],
+            "softmax_temps": [r"softmax $\tau$:", False],
+            "TN_active": [r"TN:", True],
+            "TN_step": [r"TN:", False],
+            "ER_active": [r"ER:", True],
+            "ER_replay_buffer_size": [r"Buff Size:", False],
+            "ER_batch_size": [r"Batch Size:", False],
+            "ER_min_replay_size": [r"Min Rep:", False],
+            "ER_sample_train_frequency": [r"Train Freq:", False],
+            "ER_replay_ratio": [r"Rep Ratio:", False],
         },
     }
     # ------------- End DQN hyperparameters -----------

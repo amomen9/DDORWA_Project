@@ -10,7 +10,7 @@ from typing import Any, cast
 
 from Environment import CartPoleEnvironment
 from Library import average_over_repetitions
-from Helper import LearningCurvePlot, smooth
+from Library import LearningCurvePlot, smooth
 from tqdm import tqdm
 
 

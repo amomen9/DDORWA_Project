@@ -30,7 +30,7 @@ from multiprocessing import Manager
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 from scipy.signal import savgol_filter
-from Library import LearningCurvePlot
+from .Library1 import LearningCurvePlot
 
 
 def should_clear_terminal() -> bool:
@@ -2362,4 +2362,3 @@ def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
     if window >= 3:
         return smooth(learning_curve, window)
     return learning_curve
-

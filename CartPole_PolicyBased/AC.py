@@ -15,8 +15,8 @@ import time
 "Import functions and classes"
 from Agent import BaseAgent
 from Library import average_over_repetitions
-from Helper import LearningCurvePlot, smooth
-from Helper import _create_step_progress_bar
+from Library import LearningCurvePlot, smooth
+from Library import _create_step_progress_bar
 import Environment as environ
 
 
