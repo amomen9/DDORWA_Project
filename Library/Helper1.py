@@ -290,6 +290,8 @@ EXCLUDED_GLOBAL_CONFIG_KEYS = frozenset({
     "n_use_trained_model",
     "action_selection_method",
     "trained_model_reseed_seed",
+    "n_repetitions",
+    "k_order_aggregation_methods",
 })
 
 EXCLUDED_ALGO_CONFIG_KEYS = frozenset({
@@ -750,9 +752,34 @@ def _resolve_legend_flags(cfg: dict[str, Any], *, warn_on_suppression: bool = Tr
 
 
 def _fmt_legend(v: Any) -> str:
-    """Format numbers for legend display (keeps decimal point)."""
-    if isinstance(v, float):
-        return f"{v:.3g}"
+    """Format numbers for legend display with a controlled scientific-notation rule.
+
+    Use scientific notation when abs(v) < 1e-3 or abs(v) >= 1e3.
+    Otherwise use a compact fixed-decimal format (no scientific notation).
+    """
+    if isinstance(v, (float, np.floating)):
+        x = float(v)
+        ax = abs(x)
+        # Threshold rule
+        if ax < 1e-3 or ax >= 1e3:
+            sig = 3
+            # 'e' precision is digits after decimal; (sig-1) => sig significant digits
+            return f"{x:.{sig - 1}e}"
+
+        # Fixed (non-scientific) formatting with ~3 significant digits.
+        # decimals = sig - 1 - floor(log10(|x|))
+        if x == 0.0:
+            return "0"
+        import math
+
+        exponent = int(math.floor(math.log10(ax)))
+        decimals = max(0, 3 - 1 - exponent)
+        text = f"{x:.{decimals}f}"
+        # Trim trailing zeros and possibly the decimal point.
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text
+
     return str(v)
 
 

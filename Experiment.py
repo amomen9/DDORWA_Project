@@ -54,7 +54,7 @@ def print_uncertainty_comparison(label, result):
     avg = result["average"]
 
     print(f"\n{'=' * 72}")
-    print(f"  {label} — deterministic vs averaged uncertainty")
+    print(f"  {label} - deterministic vs averaged uncertainty")
     print(f"{'=' * 72}")
     print(f"Deterministic cost : {det['cost']}")
     print(f"Averaged cost       : {avg['cost']}")
@@ -97,7 +97,7 @@ def Test_TSP():
     ]
     
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    n_cities = 12
+    n_cities = 20
     # Random instance
     env = TSPEnvironment(
             n_cities=n_cities,
@@ -196,9 +196,19 @@ def Test_TSP():
     ################[ End Global Parameters ]################
 
 
-    ###############[ Training hyperparameters ]##############
+    ################[ Algorithm Hyperparameters & Configurations ]##############
+    # Select which algorithms to include in the training and plotting using included_algorithms.
+    # Set value to True to include, False to exclude.
+    included_algorithms = {
+        "DQN": True,
+        "REINFORCE": False,
+        "AC": False,
+        "A2C": True,
+        "PPO": True,
+        "SAC": True,
+    }
+
     # ------------- Algorithm Type: REINFORCE hyperparameters (optimal) ----
-    include_REINFORCE_in_training = False
     reinforce_config = {
         "gamma": [0.99],                # list of discount factors to sweep
         "actor_lr": [1e-3],            # actor learning rate(s) to sweep
@@ -212,7 +222,6 @@ def Test_TSP():
     # ------------- End REINFORCE hyperparameters -----------
 
     # ------------- Algorithm Type: AC hyperparameters (optimal) ----
-    include_AC_in_training = False
     ac_config = {
         "gamma": [0.99],
         "actor_lr": [1e-3],                   # 2D actor learning rate(s) to sweep
@@ -234,13 +243,12 @@ def Test_TSP():
     # ------------- End AC hyperparameters -----------
 
     # ------------- Algorithm Type: A2C hyperparameters (optimal) ----
-    include_A2C_in_training = False
     a2c_config = {
         "gamma": [1],                # list of discount factors to sweep
         "actor_lr": [3.5e-4],          # policy learning rate(s) to sweep
         "actor_hidden_nn": [[64, 64]],        # list of NN architectures to sweep for policy network
         "critic_lr": [0.01],        # value function learning rate(s) to sweep
-        "critic_hidden_nn": [[128, 128]],  # list of NN architectures to sweep for value function network
+        "critic_hidden_nn": [[128, 128]],  # value function network
         "FULL_EPISODE_UPDATES": [True, False],          # If True, update actor and critic at the end of each episode with the full episode's trajectory. If False, update at each step with the trajectory so far (bootstrapped).
         "TN_step": [10],                 # list of n-step returns to sweep (Target Network). Default: [10]. Set to [1] to skip n-step return trials.
         "legend_parameters": {          # [plot label, show flag]
@@ -256,7 +264,6 @@ def Test_TSP():
     # ------------- End A2C hyperparameters -----------
 
     # ------------- Algorithm Type: SAC hyperparameters (optimal) ----
-    include_SAC_in_training = False
     sac_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
         "actor_lr": [3e-4],                  # actor learning rate(s) to sweep
@@ -288,7 +295,6 @@ def Test_TSP():
     # ------------- End SAC hyperparameters -----------
 
     # ------------- Algorithm Type: PPO hyperparameters (optimal) ----
-    include_PPO_in_training = False
     ppo_config = {
         "gamma": [0.99],                       # list of discount factors to sweep
         "actor_lr": [3e-4],                  # actor learning rate(s) to sweep
@@ -319,7 +325,6 @@ def Test_TSP():
 
     # Using DQN implementation from the previous assignment (existing in the assignment2_repo directory)
     # ------------- Algorithm: DQN hyperparameters (optimal) ----
-    include_DQN_in_training = False
     dqn_config = {
         "gamma": 0.99,
         "learning_rate": [1e-3],
@@ -369,37 +374,20 @@ def Test_TSP():
     _baseline_model = global_config.get("baseline_model")
     if _baseline_model:
         _baseline_upper = str(_baseline_model).upper()
-        if _baseline_upper == "REINFORCE":
-            include_REINFORCE_in_training = True
-        elif _baseline_upper == "AC":
-            include_AC_in_training = True
-        elif _baseline_upper == "A2C":
-            include_A2C_in_training = True
-        elif _baseline_upper == "SAC":
-            include_SAC_in_training = True
-        elif _baseline_upper == "PPO":
-            include_PPO_in_training = True
-        elif _baseline_upper == "DQN":
-            include_DQN_in_training = True
-        elif _baseline_upper != "NONE":
+        if _baseline_upper == "NONE":
+            pass
+        elif _baseline_upper in included_algorithms:
+            # Force-include baseline algorithm (overrides included_algorithms setting)
+            included_algorithms[_baseline_upper] = True
+        else:
             raise ValueError(
                 f"Unknown baseline_model '{_baseline_model}'. "
                 "Use one of: REINFORCE, AC, A2C, SAC, PPO, DQN, NONE (or None)."
             )
 
-    experiments = []
-    if include_REINFORCE_in_training:
-        experiments.append("REINFORCE")
-    if include_AC_in_training:
-        experiments.append("AC")
-    if include_A2C_in_training:
-        experiments.append("A2C")
-    if include_SAC_in_training:
-        experiments.append("SAC")
-    if include_PPO_in_training:
-        experiments.append("PPO")
-    if include_DQN_in_training:
-        experiments.append("DQN")
+    # Fill experiments purely from included_algorithms
+    algo_order = ["REINFORCE", "AC", "A2C", "SAC", "PPO", "DQN"]
+    experiments = [name for name in algo_order if included_algorithms.get(name, False)]
 
     stochastic_duration_matrix_mean = run_selected_experiments(
         experiments,

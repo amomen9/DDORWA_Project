@@ -624,7 +624,7 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
 
     # ``ordering_timesteps`` accepts the sentinel string "n_timesteps" (or an
     # empty list, which defaults to ["n_timesteps"]) to mean the final eval
-    # point — i.e. rank reps by their value at the end of training.
+    # point - i.e. rank reps by their value at the end of training.
     ordering_ts_raw = _as_list(k_order_cfg.get("ordering_timesteps", []))
     if not ordering_ts_raw:
         ordering_ts_raw = ["n_timesteps"]
@@ -1352,12 +1352,12 @@ def run_selected_experiments(
             margin = y_range_data / max(plot_trim_margin, 1e-12)
 
             expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-            legend_headroom = expected_legend_entries * (most_value-least_value)/5 #max(33, 30 + 7.5 * expected_legend_entries)
+            legend_headroom = expected_legend_entries * (most_value-least_value)/6 #max(33, 30 + 7.5 * expected_legend_entries)
             # Preserve the project's existing larger headroom behavior when extra
             # curves are loaded from disk.
             if extra_curves:
                 total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-                legend_headroom = total_entries * (most_value-least_value)/5 #max(90, 80 + 20 * total_entries)
+                legend_headroom = total_entries * (most_value-least_value)/6 #max(90, 80 + 20 * total_entries)
 
 
             y_lower = least_value - margin
