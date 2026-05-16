@@ -1499,39 +1499,93 @@ def _run_pending_parallel(env, pending_settings, n_repetitions, n_timesteps, eva
                         )
                     futures[future] = (sp, r)
 
-            pbars = {}
+            # ── tqdm rendering cap: merge logical per-rep bars into fewer "physical" bars ──
+            # tqdm renders one terminal/Jupyter line per distinct `position`.
+            # Your run creates one bar per logical (setting, rep), which can exceed what the
+            # terminal/notebook can reliably display at once.
+            # We keep the actual parallel work unchanged, but we merge progress reports:
+            # - Each physical bar represents a chunk of reps for a single setting (sp).
+            # - To keep the bar comparable to a single rep, we scale updates by 1/chunk_size,
+            #   so when chunk_size=2, the physical bar advances ~2x more slowly than the sum
+            #   of two individual bars would.
+            max_physical_bars = int(os.environ.get("TQDM_MAX_BARS", 11))
+            n_sp = max(1, len(pending_settings))
+            slots_per_sp = max(1, max_physical_bars // n_sp)
+            chunk_size = (n_repetitions + slots_per_sp - 1) // slots_per_sp  # ceil
+
+            pbars = {}  # (sp, group_idx) -> tqdm
+            rep_to_pbar = {}  # (sp, r) -> (sp, group_idx)
+            rep_group_size = {}  # (sp, group_idx) -> chunk_size_for_that_group
+            last_seen = {}  # (sp, r) -> last step value we integrated
+
+            physical_position = 0
             for sp, (_, job) in enumerate(pending_settings):
                 m = job["method"].upper()
-                for r in range(n_repetitions):
-                    suffix = f" (S{sp + 1})" if multi else ""
-                    pbars[(sp, r)] = tqdm(
+                suffix = f" (S{sp + 1})" if multi else ""
+
+                n_groups = (n_repetitions + chunk_size - 1) // chunk_size
+                for group_idx in range(n_groups):
+                    start_r = group_idx * chunk_size
+                    if start_r >= n_repetitions:
+                        break
+                    end_r = min(n_repetitions, start_r + chunk_size)
+
+                    reps = list(range(start_r, end_r))
+                    group_size = len(reps)
+
+                    # Match the requested intuition: "A2C Rep 1,2,3/5"
+                    reps_text = ",".join(str(i + 1) for i in reps)
+                    if group_size > 6:
+                        reps_text = f"{reps[0] + 1},{reps[1] + 1},...,{reps[-1] + 1}"
+
+                    pb = tqdm(
                         total=n_timesteps,
-                        desc=f"{m} Rep {r + 1}/{n_repetitions}{suffix}",
+                        desc=f"{m} Rep {reps_text}/{n_repetitions}{suffix}",
                         unit="step",
-                        position=sp * n_repetitions + r,
+                        position=physical_position,
                         leave=False,
                         dynamic_ncols=True,
                         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
                     )
+                    pbars[(sp, group_idx)] = pb
+                    rep_group_size[(sp, group_idx)] = group_size
+
+                    for r in reps:
+                        rep_to_pbar[(sp, r)] = (sp, group_idx)
+                        last_seen[(sp, r)] = 0
+
+                    physical_position += 1
 
             rep_results = {}
             done = set()
             try:
                 while len(done) < total_tasks:
+                    # Integrate incremental progress from the shared step counters
                     for (sp, r), sc in step_counters.items():
                         cur = sc.value
-                        pb = pbars[(sp, r)]
-                        delta = cur - pb.n
+                        prev = last_seen.get((sp, r), 0)
+                        delta = cur - prev
                         if delta > 0:
-                            pb.update(delta)
+                            pkey = rep_to_pbar[(sp, r)]
+                            group_size = rep_group_size[pkey]
+                            pbars[pkey].update(delta / float(group_size))
+                            last_seen[(sp, r)] = cur
+
+                    # When a rep finishes, force it to "complete" in the merged bar
                     for f in list(futures):
                         if f not in done and f.done():
                             done.add(f)
                             sp, r = futures[f]
                             rep_results[(sp, r)] = f.result()
-                            rem = n_timesteps - pbars[(sp, r)].n
-                            if rem > 0:
-                                pbars[(sp, r)].update(rem)
+
+                            pkey = rep_to_pbar[(sp, r)]
+                            group_size = rep_group_size[pkey]
+                            prev = last_seen.get((sp, r), 0)
+                            remaining = n_timesteps - prev
+                            if remaining > 0:
+                                pbars[pkey].update(remaining / float(group_size))
+                                last_seen[(sp, r)] = n_timesteps
+
                     time.sleep(0.25)
             finally:
                 for pb in pbars.values():
