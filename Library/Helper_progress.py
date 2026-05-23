@@ -1,49 +1,14 @@
 """
-Helper_progress.py - Terminal control, tqdm progress bars, and file-path helpers.
+Helper_progress.py - tqdm progress bars and file-path helpers.
 
 Contents
 --------
-should_clear_terminal      - Env-var gated decision: should tqdm bars clear screen?
-clear_terminal_if_needed   - Cross-platform terminal clear.
 _create_step_progress_bar  - tqdm bar with the project's shared formatting.
 get_unique_filepath        - Return a non-overwriting filepath, enumerating if needed.
 """
 import os
 
 from tqdm import tqdm
-
-
-def should_clear_terminal() -> bool:
-    """
-    Control whether we clear the terminal when tqdm bars are done.
-
-    By default we do NOT clear the terminal, because it disrupts tqdm’s
-    per-line rendering. Use:
-    - CLEAR_TQDM_ON_DONE=1 to force clearing
-    - DISABLE_CLEAR_TQDM_ON_DONE=1 to explicitly disable clearing (backward compat)
-    """
-    if os.environ.get("DISABLE_CLEAR_TQDM_ON_DONE", "").strip() == "1":
-        return False
-    if os.environ.get("CLEAR_TQDM_ON_DONE", "").strip() == "1":
-        return True
-    return False
-
-
-def clear_terminal_if_needed() -> None:
-    """Clear terminal output in a cross-platform way (Windows + ANSI)."""
-    if not should_clear_terminal():
-        return
-    try:
-        if os.name == "nt":
-            # Windows cmd/powershell compatible
-            os.system("cls")
-        else:
-            # ANSI: clear screen + move cursor to home
-            sys.stdout.write("\033[2J\033[H")
-            sys.stdout.flush()
-    except Exception:
-        # Never crash training due to terminal control.
-        pass
 
 
 def _create_step_progress_bar(total, desc, position=None, leave=False):
