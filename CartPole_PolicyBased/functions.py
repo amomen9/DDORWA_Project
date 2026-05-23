@@ -119,11 +119,9 @@ class CartPoleAgentPlot:
 
     def test_one_episode(self, env, policy=None): # Test one episode of the environment with the given policy, and return the animation and number of steps.
         if policy is None:
-            policy = self.test_policy
-        if isinstance(policy, str):
-            policy = getattr(self, policy, None) or globals().get(policy)
+            policy = test_policy
         if not callable(policy):
-            raise TypeError("policy must be a callable or the name of a callable method")
+            raise TypeError("policy must be callable")
 
         frames = []
         obs = env.obs
@@ -140,7 +138,6 @@ class CartPoleAgentPlot:
 # End Class CartPoleAgentPlot ##############################################################
 
 # Example test policy: move left if pole angle is negative, right if pole angle is positive (this is a very simple heuristic that can solve the CartPole environment to some extent, but is not optimal).
-@staticmethod
 def test_policy(obs):
     angle = obs[2]
     return 0 if angle < 0 else 1
@@ -623,7 +620,7 @@ if __name__ == "__main__":
     base_seed = 47
     env=environ.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
     plot=CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
-    preview_animation = plot.test_one_episode(env=env, policy="test_policy")
+    preview_animation = plot.test_one_episode(env=env, policy=test_policy)
     show_curve_plots = False
     plt.show(block=show_curve_plots)
 ####################################################################

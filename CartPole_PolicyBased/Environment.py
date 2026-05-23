@@ -60,9 +60,9 @@ class CartPoleEnvironment:
 def test():
     start_time = time.perf_counter()
     env=CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array")
-    from CartPole_PolicyBased.functions import CartPoleAgentPlot
+    from CartPole_PolicyBased.functions import CartPoleAgentPlot, test_policy
     CartPole_plot=CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
-    anim, steps = CartPole_plot.test_one_episode(env, policy="test_policy")    
+    anim, steps = CartPole_plot.test_one_episode(env, policy=test_policy)
     plt.show()
     
     #print(Q_sa)
