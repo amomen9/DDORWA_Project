@@ -57,10 +57,6 @@ class CartPoleEnvironment:
         self.env.close()
 
 
-def full_argmax(x):
-    ''' Own variant of np.argmax, since np.argmax only returns the first occurence of the max '''
-    return np.where(x == np.max(x))[0]            
-
 def test():
     start_time = time.perf_counter()
     env=CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array")
