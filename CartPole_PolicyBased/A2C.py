@@ -9,8 +9,8 @@ from torch import nn
 from typing import Any, cast
 
 from Environment import CartPoleEnvironment
-from Library import average_over_repetitions
-from Library import LearningCurvePlot, smooth
+from Library.Helper_math import average_over_repetitions, smooth
+from Library.Library_plotting import LearningCurvePlot
 from tqdm import tqdm
 
 

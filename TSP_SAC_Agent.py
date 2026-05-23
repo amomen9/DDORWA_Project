@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
-from Library import Value_NN
+from Library.Library_networks import Value_NN
 
 
 class TSP_SAC_Agent(TSP_Policy_Based_Agent):

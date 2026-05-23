@@ -12,7 +12,7 @@ import sys
 import time
 import tracemalloc
 import numpy as np
-from Library import run_selected_experiments
+from Library.Library_experiments import run_selected_experiments
 import copy
     
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -21,8 +21,11 @@ if _reconfigure is not None:
 
 from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
-from Library import format_tour
-from Library import generate_random_potential_uncertainty_matrix, generate_random_duration_matrix
+from Library.Library_problem import (
+    format_tour,
+    generate_random_potential_uncertainty_matrix,
+    generate_random_duration_matrix,
+)
 from TSP_solve_classic_DP import (
     _build_route_equivalency_rows,
     _format_route_equivalency_table,

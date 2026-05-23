@@ -11,7 +11,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import CartPole_PolicyBased.Environment as Environment
-from Library import Policy_NN, Value_NN
+from Library.Library_networks import Policy_NN, Value_NN
 
 
 

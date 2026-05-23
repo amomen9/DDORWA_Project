@@ -4,7 +4,7 @@ import time
 import numpy as np
 import torch
 
-from Library import _create_step_progress_bar
+from Library.Helper_progress import _create_step_progress_bar
 from TSP_AC_Agent import TSP_AC_Agent
 
 

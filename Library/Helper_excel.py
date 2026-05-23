@@ -1,0 +1,1112 @@
+"""
+Helper_excel.py - Excel workbook I/O, formatting, and signature/comparison
+                  utilities for experiment results.
+
+Contents (high-level groups)
+----------------------------
+Constants                     - PROJECT_CONFIG_SHEET, EXCLUDED_*_KEYS,
+                                sample-template paths and row-height defaults.
+Display-width / autosize      - _excel_cell_display_width, _autosize_excel_columns,
+                                _set_raw_excel_column_widths.
+HP-text normalization         - _sheet_hp_text, _sheet_hp_text_candidates,
+                                _filter_config_for_comparison, _parse_sheet_value,
+                                _hp_value_matches, _values_equal,
+                                _normalize_for_signature, _value_to_text,
+                                _job_signature, _sheet_signature.
+Project-config sheet          - _write_project_config_sheet,
+                                _read_project_config_sheet,
+                                _verify_project_config.
+Workbook I/O (results)        - _empty_data_sheets_dir, _save_results_to_excel,
+                                _load_results_from_excel, _load_all_excel_curves,
+                                _parse_sheet_entry,
+                                load_algorithm_workbook, save_algorithm_workbook.
+Sheet-style helpers           - _load_template_sheet, _copy_style,
+                                _apply_excel_sheet_shell, _format_excel,
+                                _write_raw_excel_sheet, _next_setting_sheet_name,
+                                _rows_from_result, _build_headers, _build_rows.
+Benchmark loader              - _load_benchmark_curve.
+"""
+import os
+import shutil
+import ast
+import glob
+from copy import copy
+from functools import lru_cache
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from openpyxl import Workbook, load_workbook
+from openpyxl.utils import get_column_letter
+
+from .Helper_legend import (
+    _fmt,
+    _format_legend_label,
+    _format_legend_value,
+    _resolve_legend_flags,
+)
+
+
+# ── Project-config metadata sheet (workbook-wide config snapshot) ─────────────
+
+PROJECT_CONFIG_SHEET = "__project_config__"
+
+EXCLUDED_GLOBAL_CONFIG_KEYS = frozenset({
+    "MIN_UNUSED_CPU_CORES",
+    "benchmark_curve",
+    "benchmark_name",
+    "plot_smoothing_window",
+    "curve_confidence_interval",
+    "curve_shaded_area_opacity",
+    "curve_plot",
+    "animation_plot",
+    "use_existing_disk_data",
+    "Environment",
+    "baseline_model",
+    "n_use_trained_model",
+    "action_selection_method",
+    "trained_model_reseed_seed",
+    "n_repetitions",
+    "k_order_aggregation_methods",
+})
+
+EXCLUDED_ALGO_CONFIG_KEYS = frozenset({
+    "legend_parameters",
+})
+
+
+# ── Workbook style constants (sample-template defaults) ───────────────────────
+
+SAMPLE_TEMPLATE_PATH = os.path.join("data sheets", "Sample format", "1399.03.12.xlsx")
+SETTING_SHEET_PREFIX = "Setting_"
+
+TITLE_ROW_HEIGHT = 34.25
+HEADER_ROW_HEIGHT = 52.5
+DATA_ROW_HEIGHT = 23.4
+DEFAULT_ROW_HEIGHT = 14.5
+DEFAULT_COLUMN_WIDTH = 8.90625
+SHEET_ZOOM_SCALE = 85
+
+
+# ── Display-width / autosize helpers ──────────────────────────────────────────
+
+def _excel_cell_display_width(value: Any) -> int:
+    """Return the visible width of a value when exported to Excel."""
+    if value is None:
+        return 0
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return 0
+    text = str(value)
+    if not text:
+        return 0
+    return max(len(line) for line in text.splitlines())
+
+
+def _autosize_excel_columns(worksheet, dataframe) -> None:
+    """Resize Excel columns so their contents fit the widest cell in each column."""
+    for column_index, column_name in enumerate(dataframe.columns, start=1):
+        max_width = _excel_cell_display_width(column_name)
+        for value in dataframe[column_name].tolist():
+            max_width = max(max_width, _excel_cell_display_width(value))
+        worksheet.column_dimensions[get_column_letter(column_index)].width = max_width
+
+
+def _set_raw_excel_column_widths(worksheet, headers, first_row_values) -> None:
+    """Set raw-sheet widths from the header and first data row only."""
+    if first_row_values is None:
+        first_row_values = []
+    for column_index, header in enumerate(headers, start=1):
+        first_value = first_row_values[column_index - 1] if column_index - 1 < len(first_row_values) else ""
+        width = max(_excel_cell_display_width(header), _excel_cell_display_width(first_value)) + 1
+        worksheet.column_dimensions[get_column_letter(column_index)].width = width
+
+
+# ── HP-text normalization / signature helpers ─────────────────────────────────
+
+def _sheet_hp_text(value: Any) -> str:
+    """Return a stable string representation for Excel hyperparameter values."""
+    if value is None:
+        return ""
+    if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            value = value.item()
+        else:
+            value = value.tolist()
+    if isinstance(value, (list, tuple, set)):
+        items = list(value)
+        if len(items) == 0:
+            return "[]"
+        if len(items) == 1:
+            return _sheet_hp_text(items[0])
+        return "[" + ",".join(_sheet_hp_text(item) for item in items) + "]"
+    if isinstance(value, np.bool_):
+        value = bool(value)
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (np.integer, int)):
+        return str(int(value))
+    if isinstance(value, (np.floating, float)):
+        number = float(value)
+        if number.is_integer():
+            return str(int(number))
+        return format(number, ".6g")
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                parsed = ast.literal_eval(text)
+                return _sheet_hp_text(parsed)
+            except Exception:
+                return text.replace(", ", ",")
+        return text
+    return str(value).strip()
+
+
+def _sheet_hp_text_candidates(value: Any) -> list[str]:
+    """Return the normalized text candidate(s) for a config value."""
+    return [_sheet_hp_text(value)]
+
+
+def _filter_config_for_comparison(config: dict[str, Any] | None, excluded_keys: frozenset[str]) -> dict[str, str]:
+    """Return {key: normalized_text} for all non-excluded entries in `config`."""
+    if not config:
+        return {}
+    out: dict[str, str] = {}
+    for key, value in config.items():
+        if key in excluded_keys:
+            continue
+        out[str(key)] = _sheet_hp_text(value)
+    return out
+
+
+def _parse_sheet_value(val):
+    """Parse a value read from an Excel HP column into a stable string."""
+    return _sheet_hp_text(val)
+
+
+def _hp_value_matches(cfg_key, cfg_val, sheet_val):
+    """Check whether a sheet's HP value is compatible with the config value."""
+    sheet_text = _sheet_hp_text(sheet_val)
+    return sheet_text in _sheet_hp_text_candidates(cfg_val)
+
+
+def _values_equal(a, b):
+    """Compare two scalar values with float tolerance."""
+    try:
+        fa, fb = float(a), float(b)
+        return abs(fa - fb) < 1e-7
+    except (TypeError, ValueError):
+        pass
+    # Handle booleans explicitly
+    if isinstance(a, (bool, np.bool_)) or isinstance(b, (bool, np.bool_)):
+        return bool(a) == bool(b)
+    return str(a) == str(b)
+
+
+def _normalize_for_signature(value: Any) -> Any:
+    """Normalize values so workbook values and config values can be compared reliably."""
+    if isinstance(value, np.ndarray):
+        return tuple(_normalize_for_signature(v) for v in value.tolist())
+    if isinstance(value, (list, tuple)):
+        return tuple(_normalize_for_signature(v) for v in value)
+    if isinstance(value, set):
+        return tuple(sorted(_normalize_for_signature(v) for v in value))
+    if isinstance(value, np.bool_):
+        value = bool(value)
+    elif isinstance(value, (np.integer, np.floating)):
+        value = value.item()
+    return _value_to_text(value)
+
+
+def _value_to_text(value: Any) -> str:
+    """Convert a value to a compact display string suitable for Excel text cells."""
+    if value is None:
+        return ""
+    if isinstance(value, np.ndarray):
+        return str(value.tolist())
+    if isinstance(value, (list, tuple)):
+        return str(list(value))
+    if isinstance(value, set):
+        return str(sorted(value))
+    if isinstance(value, (np.integer, np.floating)):
+        return _fmt(value.item())
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    return str(value)
+
+
+def _job_signature(job_hyperparams: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """Create a hashable signature from a job hyperparameter dictionary."""
+    return tuple(sorted((str(key), _normalize_for_signature(value)) for key, value in job_hyperparams.items()))
+
+
+def _sheet_signature(sheet_hyperparams: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """Create a hashable signature from parsed workbook hyperparameters."""
+    return tuple(sorted((str(key), _normalize_for_signature(value)) for key, value in sheet_hyperparams.items()))
+
+
+# ── Project-config sheet read/write/verify ────────────────────────────────────
+
+def _write_project_config_sheet(workbook, global_config: dict[str, Any] | None, algo_config: dict[str, Any] | None) -> None:
+    """Write a metadata sheet describing the global/algo config snapshot."""
+    worksheet = workbook.create_sheet(title=PROJECT_CONFIG_SHEET)
+    worksheet.cell(1, 1, "scope")
+    worksheet.cell(1, 2, "key")
+    worksheet.cell(1, 3, "value")
+
+    row = 2
+    for key, value_text in sorted(_filter_config_for_comparison(global_config, EXCLUDED_GLOBAL_CONFIG_KEYS).items()):
+        worksheet.cell(row, 1, "global")
+        worksheet.cell(row, 2, key)
+        worksheet.cell(row, 3, value_text)
+        row += 1
+    for key, value_text in sorted(_filter_config_for_comparison(algo_config, EXCLUDED_ALGO_CONFIG_KEYS).items()):
+        worksheet.cell(row, 1, "algo")
+        worksheet.cell(row, 2, key)
+        worksheet.cell(row, 3, value_text)
+        row += 1
+
+    worksheet.column_dimensions[get_column_letter(1)].width = 10
+    worksheet.column_dimensions[get_column_letter(2)].width = 28
+    worksheet.column_dimensions[get_column_letter(3)].width = 60
+    worksheet.sheet_state = "hidden"
+
+
+def _read_project_config_sheet(filepath: str) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    """Read the project-config metadata sheet from a workbook.
+
+    Returns (global_dict, algo_dict). Both are None when the sheet is absent
+    or the workbook can't be opened.
+    """
+    try:
+        workbook = load_workbook(filepath, read_only=True, data_only=True)
+    except Exception:
+        return None, None
+    try:
+        if PROJECT_CONFIG_SHEET not in workbook.sheetnames:
+            return None, None
+        worksheet = workbook[PROJECT_CONFIG_SHEET]
+        global_dict: dict[str, str] = {}
+        algo_dict: dict[str, str] = {}
+        for row in worksheet.iter_rows(min_row=2, values_only=True):
+            if row is None or len(row) < 3:
+                continue
+            scope, key, value = row[0], row[1], row[2]
+            if scope is None or key is None:
+                continue
+            key_text = str(key)
+            value_text = "" if value is None else str(value)
+            if scope == "global":
+                global_dict[key_text] = value_text
+            elif scope == "algo":
+                algo_dict[key_text] = value_text
+        return global_dict, algo_dict
+    finally:
+        workbook.close()
+
+
+def _verify_project_config(
+    filepath: str,
+    global_config: dict[str, Any] | None,
+    algo_config: dict[str, Any] | None,
+) -> dict[str, tuple[Any, Any]]:
+    """Compare on-disk project config metadata to the running project config.
+
+    Returns a dict {key: (disk_value, running_value)} of mismatches. An empty
+    dict means everything matched. The special key ``__missing_metadata__``
+    indicates the metadata sheet is absent (legacy workbook).
+
+    Rules:
+    - Keys in ``EXCLUDED_GLOBAL_CONFIG_KEYS`` / ``EXCLUDED_ALGO_CONFIG_KEYS`` are skipped.
+    - For ``global:n_timesteps`` the disk value must be >= the running value
+      (longer training on disk is acceptable; shorter is not).
+    - All other keys must match by normalized text.
+    """
+    disk_global, disk_algo = _read_project_config_sheet(filepath)
+    if disk_global is None and disk_algo is None:
+        return {"__missing_metadata__": ("(not present)", "(required)")}
+
+    running_global = _filter_config_for_comparison(global_config, EXCLUDED_GLOBAL_CONFIG_KEYS)
+    running_algo = _filter_config_for_comparison(algo_config, EXCLUDED_ALGO_CONFIG_KEYS)
+
+    mismatches: dict[str, tuple[Any, Any]] = {}
+
+    for key in sorted(set(running_global) | set(disk_global or {})):
+        disk_val = (disk_global or {}).get(key)
+        run_val = running_global.get(key)
+        if key == "n_timesteps":
+            try:
+                disk_n = int(float(disk_val)) if disk_val not in (None, "") else None
+                run_n = int(float(run_val)) if run_val not in (None, "") else None
+            except (TypeError, ValueError):
+                disk_n = None
+                run_n = None
+            if disk_n is None or run_n is None or disk_n < run_n:
+                mismatches[f"global:{key}"] = (disk_val, run_val)
+            continue
+        if disk_val != run_val:
+            mismatches[f"global:{key}"] = (disk_val, run_val)
+
+    for key in sorted(set(running_algo) | set(disk_algo or {})):
+        disk_val = (disk_algo or {}).get(key)
+        run_val = running_algo.get(key)
+        if disk_val != run_val:
+            mismatches[f"algo:{key}"] = (disk_val, run_val)
+
+    return mismatches
+
+
+# ── Workbook I/O for results sheets ───────────────────────────────────────────
+
+def _empty_data_sheets_dir(dir_path):
+    if os.path.isdir(dir_path):
+        shutil.rmtree(dir_path)
+    os.makedirs(dir_path, exist_ok=True)
+
+
+def _save_results_to_excel(dir_path, base_filename, setting_jobs, setting_results):
+    filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
+    with pd.ExcelWriter(filepath, engine='openpyxl') as writer:
+        for idx, (job, result) in enumerate(zip(setting_jobs, setting_results)):
+            learning_curve, learning_curve_std, timesteps = result
+            sheet_name = f"Setting_{idx + 1:03d}"
+            data = {
+                "timestep": timesteps,
+                "learning_curve_mean": learning_curve,
+                "learning_curve_std": learning_curve_std,
+            }
+            hp = job["hyperparams"]
+            for key, value in hp.items():
+                data[key] = value
+            data["curve_label"] = job["curve_label"]
+            df = pd.DataFrame(data)
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+            _autosize_excel_columns(writer.sheets[sheet_name], df)
+    print(f"Saved {len(setting_results)} settings to {filepath}")
+
+
+def _load_results_from_excel(
+    filepath,
+    algo_config: dict[str, Any] | None,
+    *,
+    global_config: dict[str, Any] | None = None,
+    formatted_sheets: bool = False,
+):
+    """Load results from an Excel file, validating each sheet's hyperparameters
+    against the current algo config.
+
+    Workbook layout assumption:
+    - Row 1 is the title / merged heading row.
+    - Row 2 contains the actual column headers.
+    - Data starts on row 3.
+
+    Returns a tuple (results, mismatches):
+        results: list of dicts [{"learning_curve", "learning_curve_std", "timesteps", "curve_label"}, ...]
+        mismatches: dict {param_name: (sheet_value, config_value)} for the first mismatch
+                    encountered per parameter across all skipped sheets.
+    Sheets that don't match are skipped.
+
+    When ``global_config`` is provided the workbook's project-config metadata
+    sheet must match the running global/algo config (with the documented
+    exclusions and the ``n_timesteps`` >= rule). Mismatches reject the entire
+    workbook.
+    """
+    algo_config = algo_config or {}
+    if global_config is not None:
+        project_mismatches = _verify_project_config(filepath, global_config, algo_config)
+        if project_mismatches:
+            return [], project_mismatches
+
+    header_row = 1 if formatted_sheets else 0
+    try:
+        sheets = pd.read_excel(filepath, sheet_name=None, engine="openpyxl", header=header_row)
+    except Exception as exc:
+        raise ValueError(f"Failed to read Excel file '{filepath}': {exc}") from exc
+    sheets.pop(PROJECT_CONFIG_SHEET, None)
+
+    def _extract_matching_results(sheet_map):
+        basename = os.path.basename(filepath)
+        algo_prefix = os.path.splitext(basename)[0].upper()
+        legend: dict[str, tuple[str, bool]] = _resolve_legend_flags(algo_config or {}, warn_on_suppression=False)
+        skip_keys = {"legend_parameters", "nn_include_hp_in_legend", "nn_include_lr_in_legend"}
+
+        extracted_results = []
+        extracted_mismatches = {}
+        required_columns = {"timestep", "learning_curve_mean", "learning_curve_std"}
+
+        for sheet_name in sorted(sheet_map.keys()):
+            df = sheet_map[sheet_name]
+            if not required_columns.issubset(set(df.columns)):
+                continue
+
+            sheet_matched = True
+            if algo_config:
+                for cfg_key, cfg_val in algo_config.items():
+                    if cfg_key in skip_keys:
+                        continue
+                    if cfg_key not in df.columns:
+                        continue
+
+                    sheet_val = df[cfg_key].iloc[0]
+                    sheet_val_text = _sheet_hp_text(_parse_sheet_value(sheet_val))
+                    cfg_val_candidates = _sheet_hp_text_candidates(cfg_val)
+
+                    if sheet_val_text not in cfg_val_candidates:
+                        sheet_matched = False
+                        if cfg_key not in extracted_mismatches:
+                            extracted_mismatches[cfg_key] = (sheet_val_text, cfg_val)
+
+            if not sheet_matched:
+                continue
+
+            raw_returns = None
+            try:
+                timesteps = df["timestep"].values.astype(np.int32)
+                learning_curve = df["learning_curve_mean"].values.astype(np.float32)
+                learning_curve_std = df["learning_curve_std"].values.astype(np.float32)
+
+                # If present, extract per-repetition learning curves.
+                rep_cols = []
+                for c in df.columns:
+                    c_text = str(c)
+                    if c_text.startswith("rep_"):
+                        suffix = c_text[len("rep_"):]
+                        if suffix.isdigit():
+                            rep_cols.append((int(suffix), c_text))
+                if rep_cols:
+                    rep_cols.sort(key=lambda x: x[0])
+                    rep_values = [
+                        df[cname].values.astype(np.float32)
+                        for _, cname in rep_cols
+                    ]
+                    raw_returns = np.stack(rep_values, axis=0)  # (n_repetitions, n_eval_points)
+            except Exception:
+                continue
+
+            label_parts = [algo_prefix]
+            for legend_key, (legend_label, show) in legend.items():
+                if not show:
+                    continue
+                if legend_key in df.columns:
+                    val = _parse_sheet_value(df[legend_key].iloc[0])
+                elif legend_key in algo_config:
+                    val = algo_config[legend_key]
+                else:
+                    continue
+
+                legend_label = _format_legend_label(legend_label)
+                if isinstance(val, bool):
+                    label_parts.append(f"{legend_label}{val}")
+                else:
+                    label_parts.append(f"{legend_label}{_format_legend_value(val)}")
+
+            extracted_results.append({
+                "learning_curve": learning_curve,
+                "learning_curve_std": learning_curve_std,
+                "timesteps": timesteps,
+                "raw_returns": raw_returns,
+                "curve_label": ", ".join(label_parts),
+            })
+
+        return extracted_results, extracted_mismatches
+
+    results, mismatches = _extract_matching_results(sheets)
+
+    # Fallback for any older workbook layout that uses the opposite header row.
+    if not results:
+        try:
+            fallback_header = 0 if formatted_sheets else 1
+            fallback_sheets = pd.read_excel(filepath, sheet_name=None, engine="openpyxl", header=fallback_header)
+        except Exception:
+            return results, mismatches
+        fallback_sheets.pop(PROJECT_CONFIG_SHEET, None)
+        fallback_results, fallback_mismatches = _extract_matching_results(fallback_sheets)
+        if fallback_results:
+            return fallback_results, fallback_mismatches
+
+    return results, mismatches
+
+
+def _load_all_excel_curves(
+    data_sheets_dir,
+    algo_configs=None,
+    *,
+    global_config: dict[str, Any] | None = None,
+    formatted_sheets: bool = False,
+):
+    """Load all .xlsx files from data_sheets_dir (non-recursive).
+
+    algo_configs: dict mapping algo name (e.g. "REINFORCE", "DQN") to its config dict.
+    Each file's algo is inferred from the filename stem, so only files named
+    like ``REINFORCE.xlsx`` or ``DQN.xlsx`` are matched.
+    Sheets are filtered by HP value matching and labels are built using legend_parameters,
+    both delegated to _load_results_from_excel.
+
+    When ``global_config`` is provided, each workbook's project-config metadata
+    sheet must match the running global/algo config; files that don't match
+    are silently skipped (with a message).
+
+    Returns a list of dicts: [{curve_label, learning_curve, learning_curve_std, timesteps, source_file}, ...]
+    """
+    all_curves = []
+    pattern = os.path.join(data_sheets_dir, "*.xlsx")
+    for filepath in sorted(glob.glob(pattern)):
+        basename = os.path.basename(filepath)
+        algo_prefix = os.path.splitext(basename)[0].upper()
+        algo_config = (algo_configs or {}).get(algo_prefix)
+        try:
+            results, mismatches = _load_results_from_excel(
+                filepath,
+                algo_config,
+                global_config=global_config,
+                formatted_sheets=formatted_sheets,
+            )
+        except Exception:
+            continue
+        if global_config is not None and not results and mismatches:
+            parts = []
+            for param, (sheet_val, cfg_val) in mismatches.items():
+                parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
+            print(
+                f"[{algo_prefix}] Skipping '{basename}' - project-config mismatch: "
+                + "; ".join(parts)
+            )
+            continue
+        for entry in results:
+            entry["source_file"] = basename
+            all_curves.append(entry)
+    return all_curves
+
+
+# ── Sheet styling / formatting helpers ────────────────────────────────────────
+
+@lru_cache(maxsize=1)
+def _load_template_sheet():
+    """Load the sample formatting sheet once and reuse it for all exports."""
+    if not os.path.isfile(SAMPLE_TEMPLATE_PATH):
+        return None
+    workbook = load_workbook(SAMPLE_TEMPLATE_PATH)
+    return workbook[workbook.sheetnames[0]]
+
+
+def _copy_style(source_cell, target_cell) -> None:
+    """Copy all visible style attributes from one cell to another."""
+    target_cell._style = copy(source_cell._style)
+    if source_cell.has_style:
+        target_cell.font = copy(source_cell.font)
+        target_cell.fill = copy(source_cell.fill)
+        target_cell.border = copy(source_cell.border)
+        target_cell.alignment = copy(source_cell.alignment)
+        target_cell.protection = copy(source_cell.protection)
+        target_cell.number_format = source_cell.number_format
+
+
+def _apply_excel_sheet_shell(worksheet, sheet_title: str, n_columns: int) -> None:
+    """Apply sheet-level settings that match the sample workbook."""
+    worksheet.sheet_view.zoomScale = SHEET_ZOOM_SCALE
+    worksheet.sheet_format.defaultRowHeight = DEFAULT_ROW_HEIGHT
+    worksheet.sheet_format.defaultColWidth = DEFAULT_COLUMN_WIDTH
+    worksheet.freeze_panes = None
+    worksheet.auto_filter.ref = None
+    worksheet.row_dimensions[1].height = TITLE_ROW_HEIGHT
+    worksheet.row_dimensions[2].height = HEADER_ROW_HEIGHT
+    for row_index in range(3, worksheet.max_row + 1):
+        worksheet.row_dimensions[row_index].height = DATA_ROW_HEIGHT
+
+
+def _format_excel(
+    worksheet,
+    *,
+    algo_name: str,
+    hyperparams: dict[str, Any],
+    headers: list[str],
+    rows: list[list[Any]],
+) -> None:
+    """Format a worksheet to match the attached sample workbook style."""
+    template_sheet = _load_template_sheet()
+    n_columns = max(1, len(headers))
+
+    _apply_excel_sheet_shell(worksheet, algo_name, n_columns)
+
+    title_text = f"{str(algo_name).upper()}: " + ", ".join(
+        f"{key}={_value_to_text(value)}" for key, value in hyperparams.items()
+    )
+    title_end = get_column_letter(n_columns)
+    worksheet.merge_cells(f"A1:{title_end}1")
+    worksheet["A1"] = title_text
+
+    if template_sheet is not None:
+        _copy_style(template_sheet["A1"], worksheet["A1"])
+    else:
+        worksheet["A1"].alignment = worksheet["A1"].alignment.copy(horizontal="center", vertical="center")
+        worksheet["A1"].font = worksheet["A1"].font.copy(bold=True)
+
+    for column_index, header in enumerate(headers, start=1):
+        cell = worksheet.cell(2, column_index, header)
+        if template_sheet is not None:
+            template_col = min(column_index, template_sheet.max_column)
+            _copy_style(template_sheet.cell(2, template_col), cell)
+        else:
+            cell.alignment = cell.alignment.copy(horizontal="center", vertical="center", wrap_text=True)
+            cell.font = cell.font.copy(bold=True)
+
+    for row_index, row_values in enumerate(rows, start=3):
+        worksheet.row_dimensions[row_index].height = DATA_ROW_HEIGHT
+        for column_index, value in enumerate(row_values, start=1):
+            cell = worksheet.cell(row_index, column_index, value)
+            if template_sheet is not None:
+                template_col = min(column_index, template_sheet.max_column)
+                _copy_style(template_sheet.cell(3, template_col), cell)
+            else:
+                cell.alignment = cell.alignment.copy(horizontal="center", vertical="center")
+                cell.font = cell.font.copy(bold=True)
+
+    if rows:
+        first_data_row = rows[0]
+    else:
+        first_data_row = ["" for _ in headers]
+
+    for column_index, header in enumerate(headers, start=1):
+        first_value = first_data_row[column_index - 1] if column_index - 1 < len(first_data_row) else ""
+        width = max(_excel_cell_display_width(header), _excel_cell_display_width(first_value)) + 1
+        worksheet.column_dimensions[get_column_letter(column_index)].width = width
+
+    worksheet.sheet_view.tabSelected = True
+
+
+def _write_raw_excel_sheet(worksheet, headers: list[str], rows: list[list[Any]]) -> None:
+    """Write a worksheet without merged cells or style formatting."""
+    for column_index, header in enumerate(headers, start=1):
+        worksheet.cell(1, column_index, header)
+
+    for row_index, row_values in enumerate(rows, start=2):
+        for column_index, value in enumerate(row_values, start=1):
+            worksheet.cell(row_index, column_index, value)
+
+    first_data_row = rows[0] if rows else []
+    _set_raw_excel_column_widths(worksheet, headers, first_data_row)
+
+
+def _next_setting_sheet_name(workbook) -> str:
+    """Return the next available Setting_### sheet name."""
+    highest_index = 0
+    for sheet_name in workbook.sheetnames:
+        if not sheet_name.startswith(SETTING_SHEET_PREFIX):
+            continue
+        suffix = sheet_name[len(SETTING_SHEET_PREFIX):]
+        try:
+            highest_index = max(highest_index, int(suffix))
+        except ValueError:
+            continue
+    return f"{SETTING_SHEET_PREFIX}{highest_index + 1:03d}"
+
+
+def _rows_from_result(result: tuple[np.ndarray, np.ndarray, np.ndarray]) -> list[list[Any]]:
+    """Convert (learning_curve_mean, learning_curve_std, timesteps) into (t, mean, std) rows."""
+    learning_curve, learning_curve_std, timesteps = result
+    rows: list[list[Any]] = []
+    for timestep, mean_value, std_value in zip(timesteps, learning_curve, learning_curve_std):
+        rows.append([timestep, mean_value, std_value])
+    return rows
+
+
+def _build_headers(job_hyperparams: dict[str, Any], *, n_repetitions: int = 0) -> list[str]:
+    """Build the Excel column headers for a saved setting."""
+    rep_headers = [f"rep_{i + 1}" for i in range(int(n_repetitions))]
+    return [
+        "timestep",
+        "learning_curve_mean",
+        "learning_curve_std",
+        *rep_headers,
+        *[str(key) for key in job_hyperparams.keys()],
+        "curve_label",
+    ]
+
+
+def _build_rows(
+    job_hyperparams: dict[str, Any],
+    curve_label: str,
+    result: tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> list[list[Any]]:
+    """Build the Excel rows for a single setting sheet.
+
+    - If raw per-repetition learning curves are provided (4-tuple), writes rep_1..rep_n columns.
+    - Hyperparameter columns and curve_label are written only on the first timestep row.
+    """
+    learning_curve, learning_curve_std, timesteps = result[0], result[1], result[2]
+    raw_returns = result[3] if len(result) == 4 else None
+
+    base_rows = _rows_from_result((learning_curve, learning_curve_std, timesteps))
+    hyperparam_values = [_value_to_text(value) for value in job_hyperparams.values()]
+    n_hps = len(hyperparam_values)
+
+    if raw_returns is None:
+        # Keep column alignment even when raw per-rep curves are not available.
+        # rep_* columns are still part of the header, so we must emit exactly
+        # n_repetitions placeholder values.
+        n_repetitions = int(job_hyperparams.get("n_repetitions", 0) or 0)
+        raw_returns_arr = None
+    else:
+        n_repetitions = int(np.asarray(raw_returns).shape[0])
+        raw_returns_arr = np.asarray(raw_returns, dtype=np.float32)
+
+    rows: list[list[Any]] = []
+    for row_idx, (timestep, mean_value, std_value) in enumerate(base_rows):
+        if raw_returns_arr is None:
+            rep_values = [None] * n_repetitions
+        else:
+            rep_values = [raw_returns_arr[rep_idx, row_idx] for rep_idx in range(n_repetitions)]
+
+        if row_idx == 0:
+            hp_values_row = hyperparam_values
+            curve_label_row = curve_label
+        else:
+            hp_values_row = [None] * n_hps
+            curve_label_row = None
+
+        rows.append([timestep, mean_value, std_value, *rep_values, *hp_values_row, curve_label_row])
+
+    return rows
+
+
+def _parse_sheet_entry(worksheet, *, formatted_sheets: bool = False) -> dict[str, Any] | None:
+    """Parse one worksheet into the in-memory result format."""
+    header_row = 2 if formatted_sheets else 1
+    data_start_row = 3 if formatted_sheets else 2
+
+    headers: list[str] = []
+    header_to_column: dict[str, int] = {}
+
+    for column_index in range(1, worksheet.max_column + 1):
+        header_value = worksheet.cell(header_row, column_index).value
+        if header_value is None:
+            continue
+        header_text = str(header_value)
+        if header_text in header_to_column:
+            continue
+        header_to_column[header_text] = column_index
+        headers.append(header_text)
+
+    required = {"timestep", "learning_curve_mean", "learning_curve_std"}
+    if not required.issubset(set(headers)):
+        return None
+
+    column_data: dict[str, list[Any]] = {header: [] for header in headers}
+    for row_index in range(data_start_row, worksheet.max_row + 1):
+        non_empty = False
+        for header in headers:
+            column_index = header_to_column[header]
+            value = worksheet.cell(row_index, column_index).value
+            if value is not None:
+                non_empty = True
+            column_data[header].append(value)
+        if not non_empty:
+            continue
+
+    try:
+        timesteps = np.asarray(column_data["timestep"], dtype=np.int32)
+        learning_curve = np.asarray(column_data["learning_curve_mean"], dtype=np.float32)
+        learning_curve_std = np.asarray(column_data["learning_curve_std"], dtype=np.float32)
+    except Exception:
+        return None
+
+    # Extract per-repetition learning curves (rep_1..rep_n) when present.
+    # These must not participate in hyperparam signatures/matching.
+    rep_headers: list[str] = []
+    for header in headers:
+        if (
+            isinstance(header, str)
+            and header.startswith("rep_")
+            and header[len("rep_"):].isdigit()
+        ):
+            rep_headers.append(header)
+    rep_headers.sort(key=lambda h: int(h[len("rep_"):]))
+    raw_returns: np.ndarray | None = None
+    if rep_headers:
+        try:
+            rep_arrays: list[np.ndarray] = []
+            for h in rep_headers:
+                values = column_data[h]
+                rep_values = [
+                    float(v) if v not in (None, "") else np.nan
+                    for v in values
+                ]
+                rep_arrays.append(np.asarray(rep_values, dtype=np.float32))
+            raw_returns = np.stack(rep_arrays, axis=0)  # (n_repetitions, n_points)
+            if not np.any(np.isfinite(raw_returns)):
+                raw_returns = None
+        except Exception:
+            raw_returns = None
+
+    hyperparams: dict[str, Any] = {}
+    for header in headers:
+        if (
+            isinstance(header, str)
+            and header.startswith("rep_")
+            and header[len("rep_"):].isdigit()
+        ):
+            continue  # rep_* must not participate in hyperparam signatures/matching
+
+        if header in required or header == "curve_label":
+            continue
+        values = column_data[header]
+        first_value = values[0] if values else None
+        if first_value is not None:
+            hyperparams[header] = _value_to_text(first_value)
+
+    curve_values = column_data.get("curve_label", [])
+    curve_label = next((str(value) for value in curve_values if value not in (None, "")), "")
+
+    return {
+        "learning_curve": learning_curve,
+        "learning_curve_std": learning_curve_std,
+        "timesteps": timesteps,
+        "curve_label": curve_label,
+        "hyperparams": hyperparams,
+        "raw_returns": raw_returns,
+    }
+
+
+def load_algorithm_workbook(
+    filepath: str,
+    *,
+    setting_jobs: list[dict[str, Any]] | None = None,
+    formatted_sheets: bool = False,
+) -> tuple[list[dict[str, Any] | None], dict[str, tuple[Any, Any]]]:
+    """Load matching sheets from a workbook."""
+    try:
+        workbook = load_workbook(filepath)
+    except Exception as exc:
+        raise ValueError(f"Failed to read Excel file '{filepath}': {exc}") from exc
+
+    parsed_entries: list[dict[str, Any] | None] = []
+    for sheet_name in workbook.sheetnames:
+        worksheet = workbook[sheet_name]
+        entry = _parse_sheet_entry(worksheet, formatted_sheets=formatted_sheets)
+        if entry is None:
+            entry = _parse_sheet_entry(worksheet, formatted_sheets=not formatted_sheets)
+        if entry is not None:
+            parsed_entries.append(entry)
+
+    if setting_jobs is None:
+        return parsed_entries, {}
+
+    job_map: dict[tuple[tuple[str, Any], ...], int] = {}
+    for index, job in enumerate(setting_jobs):
+        job_map[_job_signature(job["hyperparams"])] = index
+
+    aligned_entries: list[dict[str, Any] | None] = [None] * len(setting_jobs)
+    for entry in parsed_entries:
+        signature = _sheet_signature(entry["hyperparams"])
+        job_index = job_map.get(signature)
+        if job_index is not None and aligned_entries[job_index] is None:
+            aligned_entries[job_index] = entry
+
+    return aligned_entries, {}
+
+
+def save_algorithm_workbook(
+    dir_path: str,
+    base_filename: str,
+    algo_name: str,
+    setting_jobs: list[dict[str, Any]],
+    setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None],
+    *,
+    global_config: dict[str, Any] | None = None,
+    algo_config: dict[str, Any] | None = None,
+    format_sheets: bool = False,
+) -> str:
+    """Save or append settings into an algorithm workbook.
+
+    When ``global_config`` / ``algo_config`` are supplied, a hidden metadata
+    sheet (``__project_config__``) is written so future loads can verify the
+    workbook was produced with matching settings. If an existing workbook on
+    disk has incompatible metadata, its previous entries are discarded and the
+    file is overwritten with the current run's data.
+    """
+    os.makedirs(dir_path, exist_ok=True)
+    filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
+
+    existing_entries: list[dict[str, Any]] = []
+    if os.path.isfile(filepath):
+        config_ok = True
+        if global_config is not None or algo_config is not None:
+            project_mismatches = _verify_project_config(
+                filepath,
+                global_config or {},
+                algo_config or {},
+            )
+            if project_mismatches:
+                config_ok = False
+                parts = []
+                for param, (sheet_val, cfg_val) in project_mismatches.items():
+                    parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
+                print(
+                    f"[{algo_name}] Existing workbook config differs from running project; "
+                    f"discarding previous data. Reason(s): " + "; ".join(parts)
+                )
+        if config_ok:
+            try:
+                existing_entries, _ = load_algorithm_workbook(filepath, formatted_sheets=format_sheets)
+            except Exception:
+                existing_entries = []
+
+    existing_signatures: set[tuple[tuple[str, Any], ...]] = set()
+    for entry in existing_entries:
+        existing_signatures.add(_sheet_signature(entry["hyperparams"]))
+
+    all_entries = list(existing_entries)
+    added_count = 0
+    for job, result in zip(setting_jobs, setting_results):
+        if result is None:
+            continue
+
+        job_signature = _job_signature(job["hyperparams"])
+        if job_signature in existing_signatures:
+            continue
+
+        raw_returns = None
+        if isinstance(result, tuple) and len(result) == 4:
+            learning_curve, learning_curve_std, timesteps, raw_returns = result
+        else:
+            learning_curve, learning_curve_std, timesteps = result
+
+        all_entries.append({
+            "learning_curve": learning_curve,
+            "learning_curve_std": learning_curve_std,
+            "timesteps": timesteps,
+            "raw_returns": raw_returns,
+            "curve_label": job["curve_label"],
+            "hyperparams": job["hyperparams"],
+        })
+        existing_signatures.add(job_signature)
+        added_count += 1
+
+    workbook = Workbook()
+    default_sheet = workbook.active
+    if default_sheet is not None:
+        workbook.remove(default_sheet)
+
+    if global_config is not None or algo_config is not None:
+        _write_project_config_sheet(workbook, global_config or {}, algo_config or {})
+
+    if not all_entries:
+        worksheet = workbook.create_sheet(title=_next_setting_sheet_name(workbook))
+        if format_sheets:
+            _format_excel(
+                worksheet,
+                algo_name=algo_name,
+                hyperparams={},
+                headers=["timestep", "learning_curve_mean", "learning_curve_std", "curve_label"],
+                rows=[],
+            )
+        else:
+            _write_raw_excel_sheet(
+                worksheet,
+                ["timestep", "learning_curve_mean", "learning_curve_std", "curve_label"],
+                [],
+            )
+    else:
+        for index, entry in enumerate(all_entries, start=1):
+            worksheet = workbook.create_sheet(title=f"Setting_{index:03d}")
+
+            try:
+                n_reps = int(float(entry["hyperparams"].get("n_repetitions", 0)))
+            except Exception:
+                n_reps = 0
+
+            headers = _build_headers(entry["hyperparams"], n_repetitions=n_reps)
+
+            raw_returns = entry.get("raw_returns")
+            if raw_returns is not None:
+                result_tuple = (
+                    entry["learning_curve"],
+                    entry["learning_curve_std"],
+                    entry["timesteps"],
+                    raw_returns,
+                )
+            else:
+                result_tuple = (
+                    entry["learning_curve"],
+                    entry["learning_curve_std"],
+                    entry["timesteps"],
+                )
+
+            rows = _build_rows(entry["hyperparams"], entry["curve_label"], result_tuple)
+            if format_sheets:
+                _format_excel(
+                    worksheet,
+                    algo_name=algo_name,
+                    hyperparams=entry["hyperparams"],
+                    headers=headers,
+                    rows=rows,
+                )
+            else:
+                _write_raw_excel_sheet(worksheet, headers, rows)
+
+    workbook.save(filepath)
+    print(f"Saved {added_count} new setting(s) to {filepath}")
+    return filepath
+
+
+# ── Benchmark CSV loader ──────────────────────────────────────────────────────
+
+def _load_benchmark_curve(
+    benchmark_curve,
+    project_eval_interval,
+    project_n_timesteps,
+    benchmark_eval_interval=250,
+    episode_return_column="Episode_Return",
+):
+    benchmark_files = {
+        1: os.path.join("Baseline data", "BaselineDataTSP_run1.csv"),
+        2: os.path.join("Baseline data", "BaselineDataTSP_run2.csv"),
+    }
+    if benchmark_curve not in benchmark_files:
+        raise ValueError("benchmark_curve must be 1 or 2.")
+
+    data = np.genfromtxt(benchmark_files[benchmark_curve], delimiter=",", names=True)
+    if data.dtype.names is None or episode_return_column not in data.dtype.names:
+        raise ValueError(
+            f"Selected benchmark file does not contain requested column '{episode_return_column}'."
+        )
+
+    env_steps = np.atleast_1d(np.asarray(data["env_step"], dtype=np.float32))
+    returns = np.atleast_1d(np.asarray(data[episode_return_column], dtype=np.float32))
+
+    if env_steps.size == 0 or returns.size == 0:
+        raise ValueError("Selected benchmark file has no usable data.")
+
+    valid_rows = np.isfinite(env_steps) & np.isfinite(returns)
+    env_steps = env_steps[valid_rows]
+    returns = returns[valid_rows]
+
+    if env_steps.size == 0:
+        raise ValueError("Selected benchmark file contains only invalid rows.")
+
+    sort_idx = np.argsort(env_steps)
+    env_steps = env_steps[sort_idx]
+    returns = returns[sort_idx]
+
+    if project_eval_interval != benchmark_eval_interval and env_steps.size >= 2:
+        normalized_steps = np.arange(
+            env_steps[0],
+            env_steps[-1] + project_eval_interval,
+            project_eval_interval,
+            dtype=np.float32,
+        )
+        normalized_steps = normalized_steps[normalized_steps <= env_steps[-1]]
+        returns = np.interp(normalized_steps, env_steps, returns).astype(np.float32)
+        env_steps = normalized_steps
+
+    in_horizon = env_steps <= float(project_n_timesteps)
+    if not np.any(in_horizon):
+        print(
+            f"[benchmark] No benchmark points fall within project_n_timesteps={project_n_timesteps}; "
+            "using the full benchmark curve instead."
+        )
+        return env_steps.astype(np.int32), returns
+
+    env_steps = env_steps[in_horizon]
+    returns = returns[in_horizon]
+    return env_steps.astype(np.int32), returns
