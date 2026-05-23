@@ -9,8 +9,6 @@ and method comparison note on slide 18.
 """
 
 import sys
-import time
-import tracemalloc
 import numpy as np
 from Library.Library_experiments import run_selected_experiments
 import copy
@@ -35,20 +33,6 @@ from TSP_use_trained_model import evaluate_trained_model_on_matrices, fill_dp_ro
 
 
 
-
-
-def print_summary_table(results):
-    """Print a summary table of scaling experiments."""
-    print(f"\n{'=' * 65}")
-    print("  Summary of Scaling Experiments")
-    print(f"{'=' * 65}")
-    print(f"{'n':>5} | {'Opt. Cost':>10} | {'# Tours':>8} | {'Time (s)':>12} | {'Peak RAM(MB)':>13} | {'Status'}")
-    print("-" * 80)
-    for n, cost, ntours, t, peak_bytes, status in results:
-        c = str(cost) if cost is not None else "N/A"
-        nt = str(ntours) if ntours is not None else "N/A"
-        ram = f"{peak_bytes / 1024**2:.2f}" if peak_bytes is not None else "N/A"
-        print(f"{n:>5} | {c:>10} | {nt:>8} | {t:>12.6f} | {ram:>13} | {status}")
 
 
 def print_uncertainty_comparison(label, result):

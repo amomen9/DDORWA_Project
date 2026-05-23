@@ -11,7 +11,6 @@ run_single_DP_experiment (no n_repetitions argument).
 """
 
 import time
-import tracemalloc
 import io
 import contextlib
 
@@ -130,133 +129,6 @@ def format_duration_uncertainty_preview(
 
     lines.append(f"  {'=' * table_width}")
     return "\n".join(lines)
-
-
-def _extract_optimal_tours_from_dp_table(
-    duration_matrix, dp_table, max_optimal_tours=1000
-):
-    """Recover all optimal tours from a Held-Karp DP table."""
-    dist = np.asarray(duration_matrix, dtype=float)
-    n = len(dist)
-
-    if n <= 1:
-        return 0.0, [[0, 0]] if n == 1 else []
-
-    if n == 2:
-        cost = float(dist[0, 1] + dist[1, 0])
-        return cost, [[0, 1, 0]]
-
-    full = (1 << n) - 2
-    best_cost = np.inf
-    last_cities = []
-
-    for l in range(1, n):
-        val = dp_table[full, l]
-        if not np.isfinite(val):
-            continue
-        total = val + dist[l, 0]
-        if total < best_cost - _EPS:
-            best_cost = total
-            last_cities = [l]
-        elif abs(total - best_cost) < _EPS:
-            last_cities.append(l)
-
-    if not np.isfinite(best_cost):
-        return np.inf, []
-
-    def backtrack(S, last_city, remaining):
-        if remaining <= 0:
-            return []
-        if S == (1 << last_city):
-            return [[last_city]]
-
-        S_no_last = S ^ (1 << last_city)
-        target = dp_table[S, last_city]
-        if not np.isfinite(target):
-            return []
-
-        paths = []
-        for prev_city in range(1, n):
-            if not (S_no_last & (1 << prev_city)):
-                continue
-            prev_val = dp_table[S_no_last, prev_city]
-            if not np.isfinite(prev_val):
-                continue
-            if abs(prev_val + dist[prev_city, last_city] - target) < _EPS:
-                for path in backtrack(S_no_last, prev_city, remaining - len(paths)):
-                    paths.append(path + [last_city])
-                    if len(paths) >= remaining:
-                        return paths
-        return paths
-
-    tours = []
-    for last in last_cities:
-        remaining = max_optimal_tours - len(tours)
-        for path in backtrack(full, last, remaining):
-            tours.append([0] + path + [0])
-            if len(tours) >= max_optimal_tours:
-                break
-        if len(tours) >= max_optimal_tours:
-            break
-
-    return float(best_cost), tours
-
-
-def format_tour_with_costs(duration_matrix, tour):
-    """Format a tour and its individual edge costs for reporting."""
-    dist = np.asarray(duration_matrix, dtype=float)
-    route = format_tour(tour)
-    edge_costs = "→".join(
-        f"{float(dist[tour[i], tour[i + 1]]):.1f}" for i in range(len(tour) - 1)
-    )
-    total_cost = float(sum(dist[tour[i], tour[i + 1]] for i in range(len(tour) - 1)))
-    return f"{route}   {edge_costs}        total={total_cost:.1f}"
-
-
-def build_single_edge_uncertainty_matrices(
-    n,
-    edge=(1, 2),
-    potential_value=1.0,
-    symmetric=False,
-):
-    """Build a simple baseline duration matrix and a single-edge uncertainty matrix.
-
-    Parameters
-    ----------
-    n : int
-        Number of cities.
-    edge : tuple[int, int]
-        1-indexed directed edge to mark as uncertain.
-    potential_value : float
-        Uncertainty magnitude to place on the selected edge.
-    symmetric : bool
-        If True, mirror the uncertainty onto the reverse edge as well.
-
-    Returns
-    -------
-    tuple[np.ndarray, np.ndarray]
-        ``(duration_matrix, potential_uncertainty_matrix)``.
-    """
-    if n < 2:
-        raise ValueError("n must be at least 2.")
-    if not isinstance(edge, tuple) or len(edge) != 2:
-        raise TypeError("edge must be a tuple of two 1-indexed city ids.")
-
-    city1, city2 = edge
-    if not isinstance(city1, int) or not isinstance(city2, int):
-        raise TypeError("edge must contain integer city ids.")
-    if city1 < 1 or city1 > n or city2 < 1 or city2 > n:
-        raise ValueError("edge entries must be within the range 1..n.")
-    if city1 == city2:
-        raise ValueError("edge must connect two different cities.")
-
-    duration_matrix = np.zeros((n, n), dtype=float)
-    potential_uncertainty_matrix = np.zeros((n, n), dtype=float)
-    potential_uncertainty_matrix[city1 - 1, city2 - 1] = float(potential_value)
-    if symmetric:
-        potential_uncertainty_matrix[city2 - 1, city1 - 1] = float(potential_value)
-
-    return duration_matrix, potential_uncertainty_matrix
 
 
 def _format_scalar_value(value):
@@ -771,29 +643,6 @@ def run_single_DP_experiment(
     if result is not None:
         result["report"] = report
     return result
-
-
-def run_scaling_experiments(sizes, method="bottom_up", seed=42):
-    """Legacy wrapper kept for compatibility. Uses TSP_DP_Agent.solve only."""
-    results = []
-    for n in sizes:
-        if TSP_DP_Agent.maybe_warn_and_should_skip(n=n, method=method, total_dp_runs=1):
-            results.append((n, None, None, 0.0, 0, "MemoryNotEnough"))
-            break
-
-        env = TSPEnvironment.random_instance(n, seed=seed)
-        agent = TSP_DP_Agent(env)
-
-        tracemalloc.start()
-        start = time.perf_counter()
-        cost, tours = agent.solve(method=method, max_optimal_tours=50)
-        elapsed = time.perf_counter() - start
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
-
-        results.append((n, cost, len(tours), elapsed, peak_bytes, "OK"))
-
-    return results
 
 
 if __name__ == "__main__":

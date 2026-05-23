@@ -32,19 +32,6 @@ def _checkpoint_paths(algo_name):
     return sorted(glob.glob(os.path.join(ckpt_dir, "actor_rep*.pt")))
 
 
-def _load_actor(checkpoint_path, default_actor_hidden_nn, default_n_actions):
-    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    actor_hidden_nn = payload.get("actor_hidden_nn", default_actor_hidden_nn)
-    n_actions = int(payload.get("n_actions", default_n_actions))
-    actor = Policy_NN(
-        nn_hidden_layer_widths=np.asarray(actor_hidden_nn, dtype=np.int32),
-        output_size=n_actions,
-    )
-    actor.load_state_dict(payload["state_dict"])
-    actor.eval()
-    return actor
-
-
 def _invalid_action_mask(env, n_actions):
     mask = torch.zeros(n_actions, dtype=torch.bool)
     visited = getattr(env, "current_visited_cities", None)
