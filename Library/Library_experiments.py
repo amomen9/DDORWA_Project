@@ -27,36 +27,27 @@ from .Library_aggregation import _expand_k_order_configs
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
-    experiments,    # list of algorithm names to run, e.g. ["REINFORCE", "AC", "A2C", "SAC", "PPO", "DQN"]. Case-insensitive. Must be one of these six.
+    experiments,    # list of algorithm names to run, e.g. ["A2C", "SAC", "PPO"]. Case-insensitive. Must be one of these three.
     *,
     global_config=None,
-    reinforce_config=None,
-    ac_config=None,
     a2c_config=None,
     sac_config=None,
     ppo_config=None,
-    dqn_config=None,
 ):
     """Orchestrate training, data loading, and plotting for all selected experiments.
 
     Parameters
     ----------
     experiments : list[str]
-        Algorithm names to run. Supported: "REINFORCE", "AC", "A2C", "SAC", "DQN".
+        Algorithm names to run. Supported: "A2C", "SAC", "PPO".
     global_config : dict
         Global/shared parameters (benchmark, plotting, environment, seed).
-    reinforce_config : dict or None
-        REINFORCE-specific hyperparameters. Required when "REINFORCE" in experiments.
-    ac_config : dict or None
-        AC-specific hyperparameters. Required when "AC" in experiments.
     a2c_config : dict or None
         A2C-specific hyperparameters. Required when "A2C" in experiments.
     sac_config : dict or None
         SAC-specific hyperparameters. Required when "SAC" in experiments.
     ppo_config : dict or None
         PPO-specific hyperparameters. Required when "PPO" in experiments.
-    dqn_config : dict or None
-        DQN-specific hyperparameters. Required when "DQN" in experiments.
     """
     # ── Unpack global config ──
     gc = global_config or {}
@@ -77,8 +68,6 @@ def run_selected_experiments(
     base_seed = int(gc.get("base_seed", 42))
     curve_plot = gc.get("curve_plot", False)
     animation_plot = gc.get("animation_plot", False)
-    # Controls whether the plot window is shown *and* whether plt.show blocks execution.
-    # Requirement: the block value must be the value of "show_curve_plots".
     show_curve_plots = bool(gc.get("show_curve_plots", curve_plot))
     raw_optimal_plot_value = gc.get("TSP_Optimal_Cost", 0.0)
     optimal_plot_value = None if raw_optimal_plot_value is None else float(raw_optimal_plot_value)
@@ -88,25 +77,13 @@ def run_selected_experiments(
         print("Env is None")
         raise ValueError("Environment must be provided either as a parameter or via global_config['env'] and cannot be None.")
 
-
     assert env is not None, "Environment must be provided either as a parameter or via global_config['env']"
 
-    # Local imports to avoid circular dependency (Helper_* -> Library_experiments -> Helper_*).
     from .Helper_math import _apply_optional_smoothing
     from .Helper_excel import _load_benchmark_curve
 
-    # All learning curves are plotted in *return space* (the natural RL sign):
-    # rewards are negative for TSP cost-minimization (reward = -d_ij), so
-    # returns and the TSP "optimum" line are negative as well. Positive returns
-    # would only show up for genuinely-maximization environments (e.g. CartPole).
-    # `optimal_plot_value` is the positive DP optimum cost; the optimum return is
-    # its negation, i.e. -optimal_plot_value.
     optimum_return = None if optimal_plot_value is None else -float(optimal_plot_value)
 
-    # Optional: use one of the trained algorithms' output curve as the benchmark
-    # instead of reading from the BaselineDataTSP_runN.csv files. When set, the
-    # named algorithm is force-included in `experiments` (so its results are
-    # available to use as benchmark), and CSV benchmark loading is skipped.
     baseline_model = gc.get("baseline_model", None)
     baseline_algo_upper = str(baseline_model).upper() if baseline_model else None
     if baseline_algo_upper is not None:
@@ -121,12 +98,8 @@ def run_selected_experiments(
         f.write(f"Start the process at: {start_human}\n")
     print(f"Included experiments: {', '.join(experiments)}\n")
 
-    # Mean stochastic duration matrix across repetitions and policy-based algos.
-    # Note: stochastic_duration_matrix depends only on (duration_matrix, uncertainty, run_seed),
-    # not on the specific policy method. So averaging over algos adds no extra variation
-    # beyond averaging over the n_repetitions different reseed_noise seeds.
     stochastic_duration_matrix_mean = None
-    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"REINFORCE", "AC", "A2C", "SAC", "PPO"}}
+    policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"A2C", "SAC", "PPO"}}
     if policy_algos and hasattr(env, "reseed_noise") and hasattr(env, "stochastic_duration_matrix"):
         acc = None
         for rep in range(n_repetitions):
@@ -140,11 +113,8 @@ def run_selected_experiments(
 
     from .Helper_jobs import (
         _build_a2c_jobs,
-        _build_ac_jobs,
         _build_algo_filename,
-        _build_dqn_jobs,
         _build_ppo_jobs,
-        _build_reinforce_jobs,
         _build_sac_jobs,
     )
     from .Helper_excel import (
@@ -154,7 +124,6 @@ def run_selected_experiments(
     )
     from .Helper_parallel import _run_pending_parallel
 
-    # ── Validate parameters ──
     curve_confidence_interval = float(curve_confidence_interval)
     if curve_confidence_interval < 0.0 or curve_confidence_interval >= 1.0:
         raise ValueError("curve_confidence_interval must be in [0, 1).")
@@ -166,43 +135,17 @@ def run_selected_experiments(
     if plot_smoothing_windows.size < 1:
         raise ValueError("plot_smoothing_window must contain at least one value.")
 
-    # ── Build setting jobs for each selected algorithm (grouped by algo) ──
-    algo_jobs = {}  # algo_upper -> list of setting_jobs
+    algo_jobs = {}
     algo_configs_map = {
-        "REINFORCE": reinforce_config,
-        "AC": ac_config,
         "A2C": a2c_config,
         "SAC": sac_config,
         "PPO": ppo_config,
-        "DQN": dqn_config,
     }
     all_setting_jobs = []
     for algo in experiments:
         algo_upper = algo.upper()
         jobs = []
-        if algo_upper == "REINFORCE":
-            if reinforce_config is None:
-                raise ValueError("reinforce_config dict is required when REINFORCE is included.")
-            jobs = _build_reinforce_jobs(
-                algo_config=reinforce_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        elif algo_upper == "AC":
-            if ac_config is None:
-                raise ValueError("ac_config dict is required when AC is included.")
-            jobs = _build_ac_jobs(
-                algo_config=ac_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        elif algo_upper == "A2C":
+        if algo_upper == "A2C":
             if a2c_config is None:
                 raise ValueError("a2c_config dict is required when A2C is included.")
             jobs = _build_a2c_jobs(
@@ -235,26 +178,11 @@ def run_selected_experiments(
                 max_episode_length=max_episode_length,
                 base_seed=base_seed,
             )
-        elif algo_upper == "DQN":
-            if dqn_config is None:
-                raise ValueError("dqn_config dict is required when DQN is included.")
-            jobs = _build_dqn_jobs(
-                dqn_config=dqn_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
         else:
             raise ValueError(f"Unknown algorithm: {algo}")
         algo_jobs[algo_upper] = jobs
         all_setting_jobs.extend(jobs)
 
-    # ── Load benchmark ──
-    # When `baseline_model` is set, the baseline curve is taken from that
-    # algorithm's training result later (after the experiments run); skip
-    # the CSV path here and defer benchmark resolution.
     if baseline_algo_upper is None:
         benchmark_steps, benchmark_returns_raw = _load_benchmark_curve(
             benchmark_curve=benchmark_curve,
@@ -264,12 +192,9 @@ def run_selected_experiments(
         )
     else:
         benchmark_steps, benchmark_returns_raw = None, None
-        # Default the benchmark legend label to the source algorithm if the
-        # caller didn't override `benchmark_name` themselves.
         if "benchmark_name" not in gc:
             benchmark_name = f"{baseline_algo_upper} baseline"
 
-    # ── Prepare one plot per smoothing window ──
     title_tag = " + ".join(experiments)
 
     n_cities = getattr(env, "n_cities", None)
@@ -287,7 +212,6 @@ def run_selected_experiments(
             benchmark_values = np.asarray(benchmark_returns_raw, dtype=np.float32)
             benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
             if optimum_return is not None:
-                # Benchmark cannot exceed the optimum return (best attainable).
                 benchmark_returns = np.minimum(benchmark_returns, float(optimum_return))
             pc_benchmark_steps = benchmark_steps
         else:
@@ -303,22 +227,23 @@ def run_selected_experiments(
             "plot": plot_obj,
             "benchmark_steps": pc_benchmark_steps,
             "benchmark_returns": benchmark_returns,
-            # Tracks ONLY the curves (no optimum-line). Used for margin computation.
             "y_max": float("-inf"),
             "y_min": float("inf"),
         })
 
-    # ── Load existing results or run experiments (per algorithm) ──
     data_sheets_dir = "data sheets"
     os.makedirs(data_sheets_dir, exist_ok=True)
 
-    setting_results: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = [None] * len(all_setting_jobs)
-    algo_filenames = {}    # algo_upper -> base_filename
-    algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
-    pending_settings = []  # (global_idx, job) - need to be computed
+    setting_results: list[
+        tuple[np.ndarray, np.ndarray, np.ndarray]
+        | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        | None
+    ] = [None] * len(all_setting_jobs)
+    algo_filenames = {}
+    algo_job_offsets = {}
+    pending_settings = []
     algos_needing_save = set()
 
-    # ── Pass 1: load from disk, collect and logically append what still needs running ──
     offset = 0
     for algo_upper, jobs in algo_jobs.items():
         algo_job_offsets[algo_upper] = offset
@@ -385,7 +310,6 @@ def run_selected_experiments(
 
         offset += n_jobs
 
-    # ── Pass 2: run all pending settings (not found in disk data) in one parallel pool ──
     if pending_settings:
         cpu_count = os.cpu_count() or 1
         available_workers = max(
@@ -412,10 +336,6 @@ def run_selected_experiments(
             setting_results=setting_results,
         )
 
-    # ── Pass 3: save newly computed results per algo to excel files, algo_upper: algorithm name uppercased ──
-    # Append any newly completed settings to the existing workbook using the
-    # shared workbook formatting rules. Existing sheets are preserved and
-    # matching signatures are skipped.
     for algo_upper in algos_needing_save:
         jobs = algo_jobs[algo_upper]
         off = algo_job_offsets[algo_upper]
@@ -434,15 +354,10 @@ def run_selected_experiments(
                 format_sheets=format_sheets,
             )
 
-    # ── Resolve baseline curve from a trained algorithm if requested ──
-    # When `baseline_model` is set, take the first setting's mean curve of the
-    # named algorithm and use it as the benchmark in every smoothing-window plot.
     if baseline_algo_upper is not None and baseline_algo_upper in algo_jobs:
         off = algo_job_offsets.get(baseline_algo_upper, 0)
         baseline_result = setting_results[off] if off < len(setting_results) else None
         if baseline_result is not None:
-            # Disk/older code may store (mean, std, timesteps), while newer runs
-            # may also include raw per-repetition returns as a 4th element.
             lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result[:3]
             benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
@@ -453,12 +368,8 @@ def run_selected_experiments(
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
-    # Collect all generated filenames for this run (used to skip in extra-curve loading)
     current_basenames = set(f"{fn}.xlsx" for fn in algo_filenames.values())
 
-    # ── Also load all OTHER Excel files from the "data sheets" directory ──
-    # Only files whose algo prefix (first word of filename) matches a selected
-    # algorithm are loaded - this enforces include_<algo>_in_training = False.
     extra_curves = []
     if use_existing_disk_data:
         algo_configs = {k: v for k, v in algo_configs_map.items() if v is not None}
@@ -470,16 +381,15 @@ def run_selected_experiments(
         )
         for curve_info in all_disk_curves:
             if curve_info["source_file"] in current_basenames:
-                continue  # skip - already handled above
+                continue
             source_algo = os.path.splitext(curve_info["source_file"])[0].upper()
             if source_algo not in algo_jobs:
-                continue  # include_<algo>_in_training is False - skip
+                continue
             extra_curves.append(curve_info)
         if extra_curves:
             counts = Counter(c["source_file"] for c in extra_curves)
             for fname, n in sorted(counts.items()):
                 print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
-
 
     def _emit_curves_for_setting(
         *,
@@ -491,15 +401,6 @@ def run_selected_experiments(
         n_for_ci_fallback,
         curve_ls="solid",
     ):
-        """Expand one source curve (one setting result or one extra-curve) into
-        one or more aggregated plot curves per ``k_order_aggregation_methods``
-        and draw each on every smoothing-window subplot.
-
-        ``n_for_ci_fallback`` may be ``None`` (older Excel files without per-rep
-        column data), in which case CI shading is skipped for the fallback curve.
-        For computed k-order curves the CI sample size is the size of the
-        selected rep-set itself.
-        """
         from scipy.stats import t as t_dist
 
         configs = _expand_k_order_configs(
@@ -526,8 +427,6 @@ def run_selected_experiments(
                 timesteps_arr = cast(np.ndarray, np.array(timesteps, dtype=np.int32, copy=False))
                 lc_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_raw, window), dtype=np.float32, copy=False))
                 lc_std_w = cast(np.ndarray, np.array(_apply_optional_smoothing(lc_std_raw, window), dtype=np.float32, copy=False))
-                # Plot raw returns (negative for TSP). Cap above by the optimum
-                # return so the curve never claims to exceed the best attainable.
                 if optimum_return is None:
                     plot_values = lc_w
                 else:
@@ -549,9 +448,10 @@ def run_selected_experiments(
                         ),
                     )
 
-    # ── 1. Plot current experiment settings across all smoothing windows ──
     for idx, job in enumerate(all_setting_jobs):
         res = setting_results[idx]
+        if res is None:
+            continue
         lc_raw, lc_std_raw, timesteps = res[:3]
         raw_returns_for_idx = res[3] if isinstance(res, tuple) and len(res) >= 4 else None
         _emit_curves_for_setting(
@@ -564,7 +464,6 @@ def run_selected_experiments(
             curve_ls="solid",
         )
 
-    # ── 2. Plot extra curves from other Excel files ──
     for curve_info in extra_curves:
         _emit_curves_for_setting(
             lc_mean_fallback=curve_info["learning_curve"],
@@ -576,7 +475,6 @@ def run_selected_experiments(
             curve_ls="solid",
         )
 
-    # ── Add benchmark + optimum to each plot ──
     for pc in plot_configs:
         plot_obj = pc["plot"]
         if pc.get("benchmark_steps") is not None and pc.get("benchmark_returns") is not None:
@@ -586,8 +484,6 @@ def run_selected_experiments(
                 benchmark_steps_arr.tolist(), benchmark_returns_arr.tolist(),
                 label=benchmark_name, ls=":", c="gray",
             )
-            # Benchmark curve is drawn for reference, but must not affect the
-            # trimming range (y_min/y_max) used for the y-axis limits.
         if optimum_return is not None:
             plot_obj.add_hline(optimum_return, label="TSP optimum")
             x_left = float(plot_obj.ax.get_xlim()[0])
@@ -601,63 +497,47 @@ def run_selected_experiments(
                 color="k",
             )
         else:
-            # No horizontal line, but keep legend entry.
             plot_obj.ax.plot([], [], label="Memory Insufficient", ls="--", c="k")
 
-    ##############
-    # Legend headroom calculation was moved from here to lower lines
-    ##############
     opt = optimum_return
+    legend_headroom = 0.0
 
     for pc in plot_configs:
         y_min_curves = float(pc.get("y_min", float("inf")))
         y_max_curves = float(pc.get("y_max", float("-inf")))
 
-        # Spec-aligned trimming:
-        # - Below baseline uses the least of (TSP optimum, curves' min)
-        # - Above baseline uses the most of (TSP optimum, curves' max)
-        # - Margin size is computed from curves-only range: (max(curves)-min(curves))/plot_trim_margin
         if np.isfinite(y_min_curves) and np.isfinite(y_max_curves) and y_max_curves >= y_min_curves:
             if opt is not None:
-                # "least value" baseline for the lower trim
                 least_value = min(opt, y_min_curves)
-                # "maximum" baseline for the upper trim
                 most_value = max(opt, y_max_curves)
             else:
                 least_value = y_min_curves
                 most_value = y_max_curves
 
-            # margin = ((max(data)-min(data)) / plot_trim_margin)
-            # where data range spans curves and (optionally) the optimum line.
             y_range_data = max(most_value - least_value, 0.0)
             margin = y_range_data / max(plot_trim_margin, 1e-12)
 
             expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-            legend_headroom = expected_legend_entries * (most_value-least_value)/6 #max(33, 30 + 7.5 * expected_legend_entries)
-            # Preserve the project's existing larger headroom behavior when extra
-            # curves are loaded from disk.
+            legend_headroom = expected_legend_entries * (most_value - least_value) / 6
             if extra_curves:
                 total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-                legend_headroom = total_entries * (most_value-least_value)/6 #max(90, 80 + 20 * total_entries)
-
+                legend_headroom = total_entries * (most_value - least_value) / 6
 
             y_lower = least_value - margin
             y_upper_trimmed = most_value + margin
             y_upper_final = y_upper_trimmed + legend_headroom
         else:
-            # Fallback: ensure plot still renders.
             if opt is not None:
                 y_lower = opt - 1.0
                 y_upper_final = opt + legend_headroom
             else:
                 y_lower = 0.0
-                y_upper_final = legend_headroom
+                y_upper_final = 1.0
 
         pc["plot"].set_ylim(y_lower, y_upper_final)
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
 
-    #### Save all plots with a filename that includes the experiment names and smoothing window info
     plots_dir = "plots"
     os.makedirs(plots_dir, exist_ok=True)
     existing_plot_files = {
@@ -672,24 +552,18 @@ def run_selected_experiments(
         filename = f"{plot_filename_tag}_{suffix}.png"
         plot_entries.append((pc, filename))
 
-    # Save all plots for this run and report how many plots we saved.
     new_plot_count = len(plot_entries)
-
 
     saved_window_to_filename: dict[int, str] = {}
     for pc, filename in plot_entries:
         actual_path = pc["plot"].save(filename)
         saved_window_to_filename[int(pc["window"])] = os.path.basename(actual_path)
-        # Prevent individual smoothing-window figures from popping up;
-        # keep only the combined figure (if created) for plt.show().
         try:
             plt.close(pc["plot"].fig)
         except Exception:
             pass
 
     combined_created = False
-    # Additionally: show/save one combined figure (side-by-side subplots)
-    # for smoothing windows 101 and 201, using the already-saved PNGs.
     window_to_filename: dict[int, str] = saved_window_to_filename
     combined_windows = [101, 201]
     if all(w in window_to_filename for w in combined_windows):
@@ -720,34 +594,8 @@ def run_selected_experiments(
 
     print(f"Saved {new_plot_count} new plot(s) to {plots_dir}/")
 
-    # ── Optional animation (uses last REINFORCE episode if available) ──
-    if animation_plot and "REINFORCE" in [e.upper() for e in experiments]:
-        from REINFORCE import REINFORCE_Agent, run_reinforce
-
-        rc = reinforce_config or {}
-        actor_hidden_nn = np.asarray(rc.get("actor_hidden_nn", np.array([32, 32])), dtype=np.int32)
-        actor_lr = np.atleast_1d(np.asarray(rc.get("actor_lr", np.array([0.005])), dtype=np.float32))
-        gamma = float(rc.get("gamma", 0.99))
-
-        torch.manual_seed(base_seed)
-        agent = REINFORCE_Agent(
-            actor_hidden_nn=actor_hidden_nn,
-            actor_lr=float(actor_lr[0]),
-            gamma=gamma,
-        )
-        import Environment as environ
-        test_env = environ.TSPEnvironment.random_instance(4, seed=base_seed)
-        run_reinforce(agent, test_env, n_timesteps=n_timesteps,
-                      eval_interval=eval_interval, truncation_step=max_episode_length)
-        anim = TSPAgentPlot(
-            test_env, title="TSP Agent Plot",
-            curve_plot=curve_plot, animation_plot=animation_plot,
-        )
-        anim.test_one_episode(
-            test_env,
-            policy=lambda obs: trained_nn_policy(agent.actor, obs),
-        )
-
+    if animation_plot:
+        print("[animation] Animation is unavailable in the trimmed TSP configuration.")
     if curve_plot or animation_plot or combined_created:
         plt.show(block=show_curve_plots)
 
@@ -770,11 +618,11 @@ def _run_single_repetition(
     n_timesteps=1000000,
     eval_interval=250,
     run_seed=42,
-    rep_index=0,    # used for progress bar labeling and positioning when running in parallel
+    rep_index=0,
     n_repetitions=1,
     enable_progress_bar=True,
-    shared_step_counter=None,   # used for progress bar updates when running in parallel
-    n_agent_state_elements=4,   # not currently used - all TSP agents use the same state representation, but this is here for future flexibility if we want to experiment with different state representations that may require more/less input features to the policy network
+    shared_step_counter=None,
+    n_agent_state_elements=4,
     n_actions=2,
     TN_step=10,
     alpha=0.2,
@@ -789,64 +637,11 @@ def _run_single_repetition(
     value_coef=0.5,
     full_episode_updates=True,
 ):
-    """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor).
-
-    Dispatches to the new TSP-specific agents + step-based loops in
-    ``TSP_train_<algo>.py``. When env is provided, the env is
-    cloned from that fixed environment; otherwise an error will be raised. The env is not modified in-place by the training functions, but is instead cloned internally for each repetition to ensure a consistent starting point across repetitions and algorithms.
-    """
+    """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor)."""
 
     torch.manual_seed(run_seed)
 
-    if policy_based_method == "REINFORCE":
-        from TSP_REINFORCE_Agent import TSP_REINFORCE_Agent
-        from TSP_train_REINFORCE import run_TSP_reinforce
-        env_rep_REINFORCE = copy.deepcopy(env)
-        agent = TSP_REINFORCE_Agent(
-            env_rep_REINFORCE,
-            actor_hidden_nn=actor_hidden_nn,
-            actor_lr=actor_lr,
-            gamma=gamma,
-        )
-        rep_returns, rep_timesteps = run_TSP_reinforce(
-            agent,
-            env_rep_REINFORCE,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            truncation_step=max_episode_length,
-            enable_progress_bar=enable_progress_bar,
-            progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
-            progress_bar_position=rep_index if enable_progress_bar else None,
-            shared_step_counter=shared_step_counter,
-            reseed_noise_seed=run_seed,
-        )
-    elif policy_based_method == "ac":
-        from TSP_AC_Agent import TSP_AC_Agent
-        from TSP_train_AC import run_TSP_ac
-
-        env_rep_AC = copy.deepcopy(env)
-        agent = TSP_AC_Agent(
-            env_rep_AC,
-            actor_hidden_nn=actor_hidden_nn,
-            critic_hidden_nn=critic_hidden_nn,
-            actor_lr=actor_lr,
-            critic_lr=critic_lr,
-            gamma=gamma,
-            full_episode_updates=full_episode_updates,
-        )
-        rep_returns, rep_timesteps = run_TSP_ac(
-            agent,
-            env_rep_AC,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            enable_progress_bar=enable_progress_bar,
-            progress_bar_desc=f"AC Rep {rep_index + 1}/{n_repetitions}",
-            progress_bar_position=rep_index if enable_progress_bar else None,
-            shared_step_counter=shared_step_counter,
-            reseed_noise_seed=run_seed,
-            full_episode_updates=full_episode_updates,
-        )
-    elif policy_based_method == "a2c":
+    if policy_based_method == "a2c":
         from TSP_A2C_Agent import TSP_A2C_Agent
         from TSP_train_A2C import run_TSP_a2c
 
@@ -939,11 +734,7 @@ def _run_single_repetition(
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
-    # Persist the trained actor so the DP-side evaluation script can replay it
-    # against the deterministic / expected / stochastic duration matrices.
     _algo_ckpt_dir = {
-        "REINFORCE": "REINFORCE",
-        "ac": "AC",
         "a2c": "A2C",
         "sac": "SAC",
         "ppo": "PPO",

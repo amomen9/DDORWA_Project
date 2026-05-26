@@ -4,9 +4,9 @@ TSP_Policy_Based_Agent.py - Base policy-gradient TSP agent.
 Mirrors the CartPole_PolicyBased BaseAgent in structure: builds an actor
 (categorical policy over the n-1 next-city actions) and an optional V or Q
 critic, and provides shared utilities (action sampling, discounted returns,
-greedy evaluation, episode roll-out). Subclasses (REINFORCE, AC, A2C)
-implement only `update()`; the generic episode loop in `solve()` walks the
-DP_Table-backed environment until all cities are visited.
+greedy evaluation, episode roll-out). Subclasses implement only `update()`;
+the generic episode loop in `solve()` walks the DP_Table-backed environment
+until all cities are visited.
 """
 
 import numpy as np
@@ -17,13 +17,13 @@ from Library.Library_networks import Policy_NN, Value_NN
 
 
 class TSP_Policy_Based_Agent(TSP_Base_Agent):
-    """Base agent for policy-gradient methods on TSP (REINFORCE, AC, A2C).
+    """Base agent for policy-gradient methods on TSP.
 
     Subclasses must override `update()`.
 
     The actor is a Policy_NN producing logits over n_actions = n-1 next-city
     actions. The critic is a Value_NN:
-        - V_phi(s) for advantage-based methods (AC, A2C)
+        - V_phi(s) for value-based methods
         - Q_phi(s) when an explicit Q critic is desired
     """
 

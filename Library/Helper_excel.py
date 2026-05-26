@@ -536,15 +536,13 @@ def _load_all_excel_curves(
 ):
     """Load all .xlsx files from data_sheets_dir (non-recursive).
 
-    algo_configs: dict mapping algo name (e.g. "REINFORCE", "DQN") to its config dict.
-    Each file's algo is inferred from the filename stem, so only files named
-    like ``REINFORCE.xlsx`` or ``DQN.xlsx`` are matched.
-    Sheets are filtered by HP value matching and labels are built using legend_parameters,
-    both delegated to _load_results_from_excel.
+    algo_configs maps each workbook stem to its corresponding config dict.
+    Sheets are filtered by hyperparameter matching and labels are built by
+    _load_results_from_excel.
 
     When ``global_config`` is provided, each workbook's project-config metadata
     sheet must match the running global/algo config; files that don't match
-    are silently skipped (with a message).
+    are silently skipped with a message.
 
     Returns a list of dicts: [{curve_label, learning_curve, learning_curve_std, timesteps, source_file}, ...]
     """
@@ -565,7 +563,8 @@ def _load_all_excel_curves(
             continue
         if global_config is not None and not results and mismatches:
             parts = []
-            for param, (sheet_val, cfg_val) in mismatches.items():
+            for param, value_pair in mismatches.items():
+                sheet_val, cfg_val = value_pair
                 parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
             print(
                 f"[{algo_prefix}] Skipping '{basename}' - project-config mismatch: "
@@ -927,7 +926,7 @@ def save_algorithm_workbook(
     os.makedirs(dir_path, exist_ok=True)
     filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
 
-    existing_entries: list[dict[str, Any]] = []
+    existing_entries: list[dict[str, Any] | None] = []
     if os.path.isfile(filepath):
         config_ok = True
         if global_config is not None or algo_config is not None:
@@ -939,7 +938,8 @@ def save_algorithm_workbook(
             if project_mismatches:
                 config_ok = False
                 parts = []
-                for param, (sheet_val, cfg_val) in project_mismatches.items():
+                for param, value_pair in project_mismatches.items():
+                    sheet_val, cfg_val = value_pair
                     parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_val})")
                 print(
                     f"[{algo_name}] Existing workbook config differs from running project; "
@@ -953,9 +953,11 @@ def save_algorithm_workbook(
 
     existing_signatures: set[tuple[tuple[str, Any], ...]] = set()
     for entry in existing_entries:
+        if entry is None:
+            continue
         existing_signatures.add(_sheet_signature(entry["hyperparams"]))
 
-    all_entries = list(existing_entries)
+    all_entries = [entry for entry in existing_entries if entry is not None]
     added_count = 0
     for job, result in zip(setting_jobs, setting_results):
         if result is None:

@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from Library.Library_networks import Policy_NN
-from Library.Library_problem import format_tour
+from Library.Library_env_elements import format_tour
 from TSP_solve_classic_DP import (
     _format_route_edge_costs,
     _format_scalar_value,

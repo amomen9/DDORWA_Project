@@ -98,9 +98,8 @@ def _resolve_legend_flags(cfg: dict[str, Any], *, warn_on_suppression: bool = Tr
     overridden by) the legacy ``nn_include_hp_in_legend`` /
     ``nn_include_lr_in_legend`` flags for backward compatibility.
 
-    When DQN epsilon decay is disabled (``epsilon_decay_interval == 0``),
-    suppress the dependent epsilon-decay fields from the legend so the
-    DQN labels match the shared REINFORCE/AC/A2C path. If
+    When epsilon decay is disabled (``epsilon_decay_interval == 0``),
+    suppress the dependent epsilon-decay fields from the legend. If
     ``warn_on_suppression`` is True, print one warning per suppressed field.
 
     Returns a dict {param_name: (display_label, bool)}.
@@ -149,7 +148,7 @@ def _resolve_legend_flags(cfg: dict[str, Any], *, warn_on_suppression: bool = Tr
                 if warn_on_suppression:
                     display_label = entry[0] if str(entry[0]).strip() else key
                     print(
-                        f"[DQN] Warning (plot): '{display_label}' legend entry suppressed because "
+                        f"[legend] Warning (plot): '{display_label}' legend entry suppressed because "
                         "epsilon_decay_interval=0 disables epsilon decay trials."
                     )
                 legend[key] = (entry[0], False)

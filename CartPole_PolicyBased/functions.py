@@ -1,59 +1,55 @@
-import numpy as np
+import os
+import time
+import time as _time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime
+from multiprocessing import Manager
+
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
-import matplotlib.animation
+import numpy as np
 import torch
 import torch.nn as nn
 
 import Environment as environ
-import os
-import time
-import time as _time
-from datetime import datetime
-from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from multiprocessing import Manager
-from Library.Library_plotting import LearningCurvePlot
+from A2C import A2C_Agent, run_a2c
 from Library.Helper_math import smooth
-from Library.Helper_progress import _create_step_progress_bar
-
-
+from Library.Helper_progress_bar import _create_step_progress_bar
+from Library.Library_plotting import LearningCurvePlot
 
 
 # Begin Class CartPoleAgentPlot ##############################################################
 class CartPoleAgentPlot:
-    ''' Class for plotting CartPole agent behavior during training '''
+    """Class for plotting CartPole agent behavior during training."""
+
     def __init__(self, env, title=None, curve_plot=False, animation_plot=False):
         self.env = env
         if curve_plot:
-            self.fig,self.ax = visplt.subplots()
-            ###### Setting plot parameters for better visualization
-            self.ax.set_xlim(-2.4,2.4)
-            self.ax.set_ylim(-0.5,0.5)
-            self.ax.set_xlabel('Cart Position')
-            self.ax.set_ylabel('Pole Angle (radians)')      
-            visplt.rcParams['figure.figsize'] = (8,6) # set default figure size
-            visplt.rcParams['animation.embed_limit'] = (1000*1000)*10*10  # 100 MB
-            visplt.rcParamsDefault.update(visplt.rcParams) 
-            visplt.rc('font', size=14)
-            visplt.rc('axes', labelsize=14, titlesize=14)
-            visplt.rc('legend', fontsize=14)
-            visplt.rc('xtick', labelsize=10)
-            visplt.rc('ytick', labelsize=10)
-            visplt.rc('animation', html='jshtml')
-        ##################################################################################################################
+            self.fig, self.ax = visplt.subplots()
+            self.ax.set_xlim(-2.4, 2.4)
+            self.ax.set_ylim(-0.5, 0.5)
+            self.ax.set_xlabel("Cart Position")
+            self.ax.set_ylabel("Pole Angle (radians)")
+            visplt.rcParams["figure.figsize"] = (8, 6)
+            visplt.rcParams["animation.embed_limit"] = (1000 * 1000) * 10 * 10
+            visplt.rc("font", size=14)
+            visplt.rc("axes", labelsize=14, titlesize=14)
+            visplt.rc("legend", fontsize=14)
+            visplt.rc("xtick", labelsize=10)
+            visplt.rc("ytick", labelsize=10)
+            visplt.rc("animation", html="jshtml")
             if title is not None:
                 self.ax.set_title(title)
-    
-    def add_episode(self,obs_history,label=None, ls="solid"):
-        ''' obs_history: list of observations during episode (list of 4D vectors) '''
+
+    def add_episode(self, obs_history, label=None, ls="solid"):
+        """Plot one episode trajectory."""
         cart_positions = [obs[0] for obs in obs_history]
         pole_angles = [obs[2] for obs in obs_history]
         if label is not None:
-            self.ax.plot(cart_positions,pole_angles,label=label, ls=ls)
+            self.ax.plot(cart_positions, pole_angles, label=label, ls=ls)
         else:
-            self.ax.plot(cart_positions,pole_angles, ls=ls)
-
+            self.ax.plot(cart_positions, pole_angles, ls=ls)
 
     def plot_environment(self, env, figsize=(5, 4)):
         visplt.figure(figsize=figsize)
@@ -62,8 +58,6 @@ class CartPoleAgentPlot:
         visplt.axis("off")
         return img
 
-    # extra code – this cell displays an animation of one episode
-
     def update_scene(self, num, frames, patch):
         patch.set_data(frames[num])
         return patch,
@@ -71,12 +65,9 @@ class CartPoleAgentPlot:
     def plot_animation(self, frames, repeat=False, interval=40):
         fig = visplt.figure()
         patch = visplt.imshow(frames[0])
-        visplt.axis('off')
+        visplt.axis("off")
         visplt.tight_layout(pad=0)
 
-        # Use interactive-mode frame stepping instead of FuncAnimation so that
-        # every single frame is guaranteed to be drawn on all backends (TkAgg
-        # on Windows drops frames when timer-driven redraws can't keep up).
         pause_sec = interval / 1000.0
         visplt.ion()
         try:
@@ -94,15 +85,13 @@ class CartPoleAgentPlot:
         finally:
             visplt.ioff()
 
-        self._last_anim = fig          # keep figure alive
+        self._last_anim = fig
         print(f"Number of frames: {len(frames)}")
         return fig
 
-
-
     @staticmethod
     def _resolve_action(policy, obs):
-        # Support passing a torch.nn.Module directly as policy.
+        """Resolve either a callable policy or a torch module into an action."""
         if isinstance(policy, nn.Module):
             with torch.no_grad():
                 state = torch.as_tensor(obs, dtype=torch.float32)
@@ -117,7 +106,8 @@ class CartPoleAgentPlot:
             action = action.item()
         return int(action)
 
-    def test_one_episode(self, env, policy=None): # Test one episode of the environment with the given policy, and return the animation and number of steps.
+    def test_one_episode(self, env, policy=None):
+        """Test one episode of the environment with the given policy."""
         if policy is None:
             policy = test_policy
         if not callable(policy):
@@ -137,15 +127,20 @@ class CartPoleAgentPlot:
 
 # End Class CartPoleAgentPlot ##############################################################
 
-# Example test policy: move left if pole angle is negative, right if pole angle is positive (this is a very simple heuristic that can solve the CartPole environment to some extent, but is not optimal).
+
 def test_policy(obs):
+    """Simple heuristic CartPole policy."""
     angle = obs[2]
     return 0 if angle < 0 else 1
+
+
 # End test policy definition ##############################################################
 
+
 ################[ Value_NN (Critic) ]################
-class Value_NN(nn.Module):      # This is neural network for the critic (Values NN), which can be used as either a state-value critic V_phi(s) or an action-value critic Q_phi(s) depending on the output size and how it's trained.
+class Value_NN(nn.Module):
     """State-value critic V_phi(s), or Q-value critic Q_phi(s) when used per-action."""
+
     def __init__(self, nn_hidden_layer_widths=np.array([64, 64]), output_size=1):
         super().__init__()
         hidden_widths = np.asarray(nn_hidden_layer_widths, dtype=np.int32).tolist()
@@ -153,478 +148,123 @@ class Value_NN(nn.Module):      # This is neural network for the critic (Values 
             raise ValueError("nn_hidden_layer_widths must contain at least one hidden-layer width")
 
         layers = []
-        input_size = 4  # CartPole state dimension
+        input_size = 4
         for width in hidden_widths:
             layers.append(nn.Linear(input_size, int(width)))
             layers.append(nn.ReLU())
             input_size = int(width)
-        layers.append(nn.Linear(input_size, output_size))   # Output layer: 1 for V_phi(s), 2 for Q_phi(s) with two actions
+        layers.append(nn.Linear(input_size, output_size))
         self.net = nn.Sequential(*layers)
 
     def forward(self, state):
         return self.net(state)
+
+
 #########################################################
+
 
 ################[ Policy_NN Class              ]################
 class Policy_NN(nn.Module):
-    def __init__(self, nn_hidden_layer_widths=np.array([5])):     # nn_depth is the total number of layers (input + hidden + output), and nn_hidden_layer_widths are the input and output sizes of all layers in depth order (the first number is for the input and the last number is for the output). For example, if nn_depth=3 and nn_hidden_layer_widths=[5, 5], then the network will have an input layer of size 4 (the state dimension), a hidden layer of size 5, another hidden layer of size 5, and an output layer of size 1 (the action dimension).
-        super().__init__()        
+    def __init__(self, nn_hidden_layer_widths=np.array([5])):
+        super().__init__()
         hidden_widths = np.asarray(nn_hidden_layer_widths, dtype=np.int32).tolist()
         if len(hidden_widths) == 0:
             raise ValueError("nn_hidden_layer_widths must contain at least one hidden-layer width")
 
         layers = []
-        input_layer_size = 4  # input layer size (state dimension). Is always 4 for CartPole, but we keep it here for generality and readability.
+        input_layer_size = 4
         for width in hidden_widths:
             layers.append(nn.Linear(input_layer_size, int(width)))
             layers.append(nn.ReLU())
             input_layer_size = int(width)
-        layers.append(nn.Linear(input_layer_size, 1))    # 1 is the output layer size (action dimension). Is always 1 for CartPole REINFORCE algorithm, but we keep it here for generality and readability.
+        layers.append(nn.Linear(input_layer_size, 1))
         self.net = nn.Sequential(*layers)
 
     def forward(self, state):
         return self.net(state)
+
+
 ####################################################################
 
 
+def _build_a2c_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
+                    max_episode_length, base_seed):
+    """Build the A2C setting list from a configuration dictionary."""
+    cfg = algo_config or {}
+    gammas = np.atleast_1d(np.asarray(cfg.get("gamma", np.array([0.99])), dtype=np.float32))
+    actor_learning_rates = np.atleast_1d(np.asarray(cfg.get("actor_lr", np.array([0.001])), dtype=np.float32))
+    actor_hidden = cfg.get("actor_hidden_nn", [[64, 64]])
+    if isinstance(actor_hidden, np.ndarray) and actor_hidden.ndim == 1:
+        actor_architectures = [np.asarray(actor_hidden, dtype=np.int32)]
+    elif isinstance(actor_hidden, list) and len(actor_hidden) > 0 and not isinstance(actor_hidden[0], (list, np.ndarray)):
+        actor_architectures = [np.asarray(actor_hidden, dtype=np.int32)]
+    else:
+        actor_architectures = [np.asarray(arch, dtype=np.int32) for arch in actor_hidden]
+
+    critic_learning_rates = np.atleast_1d(np.asarray(cfg.get("critic_lr", np.array([0.001])), dtype=np.float32))
+    critic_hidden = cfg.get("critic_hidden_nn", [[64, 64]])
+    if isinstance(critic_hidden, np.ndarray) and critic_hidden.ndim == 1:
+        critic_architectures = [np.asarray(critic_hidden, dtype=np.int32)]
+    elif isinstance(critic_hidden, list) and len(critic_hidden) > 0 and not isinstance(critic_hidden[0], (list, np.ndarray)):
+        critic_architectures = [np.asarray(critic_hidden, dtype=np.int32)]
+    else:
+        critic_architectures = [np.asarray(arch, dtype=np.int32) for arch in critic_hidden]
+
+    tn_steps = np.atleast_1d(np.asarray(cfg.get("TN_step", np.array([10])), dtype=np.int32))
+    full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
+
+    setting_jobs = []
+    for gamma_val in gammas:
+        gamma_val = float(gamma_val)
+        for actor_nn in actor_architectures:
+            for actor_lr_val in actor_learning_rates:
+                actor_lr_val = float(actor_lr_val)
+                for critic_nn in critic_architectures:
+                    for critic_lr_val in critic_learning_rates:
+                        critic_lr_val = float(critic_lr_val)
+                        for tn_step in tn_steps:
+                            tn_step = int(tn_step)
+                            for full_ep_val in full_episode_updates_sweep:
+                                full_ep_bool = bool(full_ep_val)
+                                curve_label = (
+                                    f"A2C, gamma={gamma_val:g}, actor_lr={actor_lr_val:g}, "
+                                    f"critic_lr={critic_lr_val:g}, full_ep={full_ep_bool}, TN={tn_step}"
+                                )
+                                setting_jobs.append({
+                                    "curve_label": curve_label,
+                                    "kwargs": dict(
+                                        policy_based_method="a2c",
+                                        n_repetitions=n_repetitions,
+                                        n_timesteps=n_timesteps,
+                                        eval_interval=eval_interval,
+                                        max_episode_length=max_episode_length,
+                                        actor_lr=actor_lr_val,
+                                        critic_lr=critic_lr_val,
+                                        gamma=gamma_val,
+                                        actor_hidden_nn=actor_nn,
+                                        critic_hidden_nn=critic_nn,
+                                        TN_step=tn_step,
+                                        full_episode_updates=full_ep_bool,
+                                        base_seed=base_seed,
+                                    ),
+                                    "hyperparams": {
+                                        "n_repetitions": n_repetitions,
+                                        "n_timesteps": n_timesteps,
+                                        "eval_interval": eval_interval,
+                                        "max_episode_length": max_episode_length,
+                                        "actor_lr": actor_lr_val,
+                                        "critic_lr": critic_lr_val,
+                                        "gamma": gamma_val,
+                                        "actor_hidden_nn": str(actor_nn.tolist()),
+                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                        "TN_step": tn_step,
+                                        "FULL_EPISODE_UPDATES": full_ep_bool,
+                                    },
+                                })
+    return setting_jobs
 
 
-# ── Main orchestrator ─────────────────────────────────────────────────────────
-
-def run_selected_experiments(
-    experiments,
-    *,
-    global_config=None,
-    reinforce_config=None,
-    ac_config=None,
-    a2c_config=None,
-    dqn_config=None,
-):
-    """Orchestrate training, data loading, and plotting for all selected experiments.
-
-    Parameters
-    ----------
-    experiments : list[str]
-        Algorithm names to run. Supported: "REINFORCE", "AC", "A2C", "DQN".
-    global_config : dict
-        Global/shared parameters (benchmark, plotting, environment, seed).
-    reinforce_config : dict or None
-        REINFORCE-specific hyperparameters. Required when "REINFORCE" in experiments.
-    ac_config : dict or None
-        AC-specific hyperparameters. Required when "AC" in experiments.
-    a2c_config : dict or None
-        A2C-specific hyperparameters. Required when "A2C" in experiments.
-    dqn_config : dict or None
-        DQN-specific hyperparameters. Required when "DQN" in experiments.
-    """
-    # ── Unpack global config ──
-    gc = global_config or {}
-    benchmark_curve = gc.get("benchmark_curve", 1)
-    benchmark_name = gc.get("benchmark_name", "Baseline")
-    n_repetitions = int(gc.get("n_repetitions", 5))
-    plot_smoothing_window = gc.get("plot_smoothing_window", np.array([1]))
-    curve_confidence_interval = gc.get("curve_confidence_interval", 0.6)
-    curve_shaded_area_opacity = gc.get("curve_shaded_area_opacity", 0.05)
-    use_existing_disk_data = gc.get("use_existing_disk_data", True)
-    format_sheets = bool(gc.get("format_sheets", False))
-    formatted_sheets = bool(gc.get("formatted_sheets", False))
-    n_timesteps = int(gc.get("n_timesteps", 100000))
-    eval_interval = int(gc.get("eval_interval", 250))
-    max_episode_length = int(gc.get("max_episode_length", 500))
-    
-    optimal_episode_return = max_episode_length
-    # optimal_episode_return = gc.get("optimal_episode_return")
-    # if optimal_episode_return is None:
-    #     print("Warning: optimal_episode_return is not set in global_config. Defaulting to max_episode_length.")
-    #     optimal_episode_return = max_episode_length
-    optimal_episode_return = float(optimal_episode_return)
-    
-    base_seed = int(gc.get("base_seed", 42))
-    curve_plot = gc.get("curve_plot", False)
-    animation_plot = gc.get("animation_plot", False)
-    # Controls whether the plot window is shown *and* whether plt.show blocks execution.
-    # Requirement: the block value must be the value of "show_curve_plots".
-    show_curve_plots = bool(gc.get("show_curve_plots", curve_plot))
-
-    start_time = time.perf_counter()
-    start_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    print(f"Experiment started at: {start_human}\n")
-    with open("output.log", "w", encoding="utf-8") as f:
-        f.write(f"Start the process at: {start_human}\n")
-    print(f"Included experiments: {', '.join(experiments)}\n")
-
-
-    # ── Validate parameters ──
-    curve_confidence_interval = float(curve_confidence_interval)
-    if curve_confidence_interval < 0.0 or curve_confidence_interval >= 1.0:
-        raise ValueError("curve_confidence_interval must be in [0, 1).")
-    shade_ci = curve_confidence_interval > 0.0
-    curve_ci_alpha = 1.0 - curve_confidence_interval if shade_ci else None
-    curve_shaded_area_opacity = float(curve_shaded_area_opacity)
-
-    plot_smoothing_windows = np.atleast_1d(np.asarray(plot_smoothing_window, dtype=np.int32))
-    if plot_smoothing_windows.size < 1:
-        raise ValueError("plot_smoothing_window must contain at least one value.")
-
-    # ── Build setting jobs for each selected algorithm (grouped by algo) ──
-    algo_jobs = {}  # algo_upper -> list of setting_jobs
-    algo_configs_map = {
-        "REINFORCE": reinforce_config,
-        "AC": ac_config,
-        "A2C": a2c_config,
-        "DQN": dqn_config,
-    }
-    all_setting_jobs = []
-    for algo in experiments:
-        algo_upper = algo.upper()
-        jobs = []
-        if algo_upper == "REINFORCE":
-            if reinforce_config is None:
-                raise ValueError("reinforce_config dict is required when REINFORCE is included.")
-            jobs = _build_reinforce_jobs(
-                algo_config=reinforce_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        elif algo_upper == "AC":
-            if ac_config is None:
-                raise ValueError("ac_config dict is required when AC is included.")
-            jobs = _build_ac_jobs(
-                algo_config=ac_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        elif algo_upper == "A2C":
-            if a2c_config is None:
-                raise ValueError("a2c_config dict is required when A2C is included.")
-            jobs = _build_a2c_jobs(
-                algo_config=a2c_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        elif algo_upper == "DQN":
-            if dqn_config is None:
-                raise ValueError("dqn_config dict is required when DQN is included.")
-            jobs = _build_dqn_jobs(
-                dqn_config=dqn_config,
-                n_repetitions=n_repetitions,
-                n_timesteps=n_timesteps,
-                eval_interval=eval_interval,
-                max_episode_length=max_episode_length,
-                base_seed=base_seed,
-            )
-        else:
-            raise ValueError(f"Unknown algorithm: {algo}")
-        algo_jobs[algo_upper] = jobs
-        all_setting_jobs.extend(jobs)
-
-    # ── Load benchmark ──
-    benchmark_steps, benchmark_returns_raw = _load_benchmark_curve(
-        benchmark_curve=benchmark_curve,
-        project_eval_interval=eval_interval,
-        project_n_timesteps=n_timesteps,
-        episode_return_column="Episode_Return",
-    )
-
-    # ── Prepare one plot per smoothing window ──
-    title_tag = " + ".join(experiments)
-    plot_configs = []
-    for window in plot_smoothing_windows:
-        window = int(window)
-        is_not_smoothed = window <= 1
-        benchmark_returns = _apply_optional_smoothing(
-            np.asarray(benchmark_returns_raw, dtype=np.float32), window
-        )
-        benchmark_returns = np.minimum(benchmark_returns, float(optimal_episode_return))
-        if is_not_smoothed:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} - not smoothed plot")
-        else:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} - smoothed plot")
-        plot_configs.append({
-            "window": window,
-            "is_not_smoothed": is_not_smoothed,
-            "plot": plot_obj,
-            "benchmark_steps": benchmark_steps,
-            "benchmark_returns": benchmark_returns,
-        })
-
-    # ── Allocate top headroom for legend ──
-    expected_legend_entries = len(all_setting_jobs) + 2
-    legend_headroom = max(90, 80 + 20 * expected_legend_entries)*max_episode_length / 500.0
-    for pc in plot_configs:
-        pc["plot"].set_ylim(0, max_episode_length + legend_headroom)
-
-    # ── Load existing results or run experiments (per algorithm) ──
-    data_sheets_dir = "data sheets"
-    os.makedirs(data_sheets_dir, exist_ok=True)
-
-    setting_results = [None] * len(all_setting_jobs)
-    algo_filenames = {}    # algo_upper -> base_filename
-    algo_job_offsets = {}  # algo_upper -> start index in all_setting_jobs
-    pending_settings = []  # (global_idx, job) - need to be computed
-    algos_needing_save = set()
-
-    # ── Pass 1: load from disk, collect and logically append what still needs running ──
-    offset = 0
-    for algo_upper, jobs in algo_jobs.items():
-        algo_job_offsets[algo_upper] = offset
-        n_jobs = len(jobs)
-        cfg = algo_configs_map[algo_upper]
-        base_filename = _build_algo_filename(algo_upper, cfg, n_repetitions, n_timesteps, eval_interval)
-        algo_filenames[algo_upper] = base_filename
-        excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
-
-        if use_existing_disk_data and os.path.isfile(excel_path):
-            try:
-                algo_results, _mismatches = _load_results_from_excel(
-                    excel_path,
-                    cfg,
-                    formatted_sheets=formatted_sheets,
-                )
-            except Exception as exc:
-                print(f"[{algo_upper}] Existing Excel data is incompatible. Re-running from scratch. Reason: {exc}")
-                algo_results = []
-                _mismatches = {}
-
-            if algo_results:
-                print(f"[{algo_upper}] Loaded {len(algo_results)} matching setting(s) from: {excel_path}")
-                loaded_count = min(len(algo_results), n_jobs)
-                for i, entry in enumerate(algo_results[:loaded_count]):
-                    setting_results[offset + i] = (
-                        entry["learning_curve"],
-                        entry["learning_curve_std"],
-                        entry["timesteps"],
-                    )
-                    jobs[i]["curve_label"] = entry["curve_label"]
-                if len(algo_results) > n_jobs:
-                    print(
-                        f"[{algo_upper}] Ignoring {len(algo_results) - n_jobs} extra matching sheet(s) "
-                        f"because only {n_jobs} job(s) are configured."
-                    )
-                if len(algo_results) < n_jobs:
-                    print(f"[{algo_upper}] Only {len(algo_results)}/{n_jobs} sheets matched. "
-                          f"Running remaining {n_jobs - len(algo_results)} from scratch.")
-                    for i in range(len(algo_results), n_jobs):
-                        pending_settings.append((offset + i, jobs[i]))
-                    algos_needing_save.add(algo_upper)
-            else:
-                mismatch_str = ""
-                if _mismatches:
-                    parts = []
-                    for param, (sheet_val, cfg_val) in _mismatches.items():
-                        cfg_display = (
-                            str(list(cfg_val)) if isinstance(cfg_val, (list, np.ndarray))
-                            else str(cfg_val)
-                        )
-                        parts.append(f"{param} (Disk data: {sheet_val}, Config: {cfg_display})")
-                    mismatch_str = "  Mismatch reason(s): " + "; ".join(parts)
-                print(f"[{algo_upper}] No matching sheets found in Excel. Re-running from scratch.{mismatch_str}")
-                for i, job in enumerate(jobs):
-                    pending_settings.append((offset + i, job))
-                algos_needing_save.add(algo_upper)
-        else:
-            print(f"[{algo_upper}] Running experiments from scratch.\n")
-            for i, job in enumerate(jobs):
-                pending_settings.append((offset + i, job))
-            algos_needing_save.add(algo_upper)
-
-        offset += n_jobs
-
-    # ── Pass 2: run all pending settings (not found in disk data) in one parallel pool ──
-    if pending_settings:
-        cpu_count = os.cpu_count() or 1
-        unused_cores = max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2)))
-        available_workers = max(1, cpu_count - unused_cores)
-        total_tasks = len(pending_settings) * n_repetitions
-        max_workers = min(total_tasks, available_workers)
-        print(f"CPU cores available: {cpu_count}. "
-              f"Total tasks: {total_tasks} "
-              f"({len(pending_settings)} setting(s) × {n_repetitions} rep(s)). "
-              f"Parallel workers: {max_workers}.\n")
-        for global_idx, job in pending_settings:
-            print(f"Setting {global_idx + 1}/{len(all_setting_jobs)}: {job['curve_label']}")
-        print()
-        _run_pending_parallel(
-            pending_settings=pending_settings,
-            n_repetitions=n_repetitions,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            max_episode_length=max_episode_length,
-            base_seed=base_seed,
-            setting_results=setting_results,
-        )
-
-    # ── Pass 3: save newly computed results per algo to excel files, algo_upper: algorithm name uppercased ──
-    # Append any newly completed settings to the existing workbook using the
-    # shared workbook formatting rules. Existing sheets are preserved and
-    # matching signatures are skipped.
-    for algo_upper in algos_needing_save:
-        jobs = algo_jobs[algo_upper]
-        off = algo_job_offsets[algo_upper]
-        cfg = algo_configs_map[algo_upper]
-        base_filename = algo_filenames[algo_upper]
-        algo_results_to_save = [setting_results[off + i] for i in range(len(jobs))]
-        if any(r is not None for r in algo_results_to_save):
-            save_algorithm_workbook(
-                data_sheets_dir,
-                base_filename,
-                algo_upper,
-                jobs,
-                algo_results_to_save,
-                format_sheets=format_sheets,
-            )
-
-    # Collect all generated filenames for this run (used to skip in extra-curve loading)
-    current_basenames = set(f"{fn}.xlsx" for fn in algo_filenames.values())
-
-    # ── Also load all OTHER Excel files from the "data sheets" directory ──
-    # Only files whose algo prefix (first word of filename) matches a selected
-    # algorithm are loaded - this enforces include_<algo>_in_training = False.
-    extra_curves = []
-    if use_existing_disk_data:
-        algo_configs = {k: v for k, v in algo_configs_map.items() if v is not None}
-        all_disk_curves = _load_all_excel_curves(
-            data_sheets_dir,
-            algo_configs,
-            formatted_sheets=formatted_sheets,
-        )
-        for curve_info in all_disk_curves:
-            if curve_info["source_file"] in current_basenames:
-                continue  # skip - already handled above
-            source_algo = os.path.splitext(curve_info["source_file"])[0].upper()
-            if source_algo not in algo_jobs:
-                continue  # include_<algo>_in_training is False - skip
-            extra_curves.append(curve_info)
-        if extra_curves:
-            counts = Counter(c["source_file"] for c in extra_curves)
-            for fname, n in sorted(counts.items()):
-                print(f"Loaded {n} additional curve(s) from '{fname}' Excel file in '{data_sheets_dir}'.")
-
-    # Update legend headroom for extra curves
-    if extra_curves:
-        total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-        legend_headroom = max(90, 80 + 20 * total_entries)
-        for pc in plot_configs:
-            pc["plot"].set_ylim(0, max_episode_length + legend_headroom)
-
-    # ── 1. Plot current experiment settings across all smoothing windows ──
-    for idx, job in enumerate(all_setting_jobs):
-        lc_raw, lc_std_raw, timesteps = setting_results[idx]
-        curve_label = job["curve_label"]
-        for pc in plot_configs:
-            window = int(pc["window"])
-            lc_w = _apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window)
-            lc_std_w = _apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window)
-            y_cap = float(optimal_episode_return)
-            lc_w = np.minimum(lc_w, y_cap)
-            plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps, lc_w, label=curve_label)
-            if shade_ci:
-                plot_obj.add_shaded_ci(
-                    timesteps, lc_w, lc_std_w, n=n_repetitions,
-                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_upper_cap=y_cap,
-                )
-
-    # ── 2. Plot extra curves from other Excel files ──
-    for curve_info in extra_curves:
-        lc_raw = curve_info["learning_curve"]
-        lc_std_raw = curve_info["learning_curve_std"]
-        timesteps = curve_info["timesteps"]
-        curve_label = curve_info["curve_label"]
-        for pc in plot_configs:
-            window = int(pc["window"])
-            lc_w = _apply_optional_smoothing(np.asarray(lc_raw, dtype=np.float32), window)
-            lc_std_w = _apply_optional_smoothing(np.asarray(lc_std_raw, dtype=np.float32), window)
-            y_cap = float(optimal_episode_return)
-            lc_w = np.minimum(lc_w, y_cap)
-            plot_obj = pc["plot"]
-            plot_obj.add_curve(timesteps, lc_w, label=curve_label, ls="solid")
-            if shade_ci and "n_repetitions" in curve_info:
-                plot_obj.add_shaded_ci(
-                    timesteps, lc_w, lc_std_w,
-                    n=curve_info.get("n_repetitions", n_repetitions),
-                    alpha=curve_ci_alpha, fill_opacity=curve_shaded_area_opacity,
-                    y_upper_cap=y_cap,
-                )
-
-    # ── Add benchmark + optimum to each plot ──
-    for pc in plot_configs:
-        plot_obj = pc["plot"]
-        plot_obj.ax.plot(
-            pc["benchmark_steps"], pc["benchmark_returns"],
-            label=benchmark_name, ls=":", c="gray",
-        )
-        plot_obj.add_hline(optimal_episode_return, label="CartPole optimum")
-
-    plot_filename_tag = "-".join(e.upper() for e in experiments)
-    
-    #### Save all plots with a filename that includes the experiment names and smoothing window info
-    for pc in plot_configs:
-        window = int(pc["window"])
-        suffix = f"w{window}-not-smoothed" if window <= 1 else f"w{window}-smoothed"
-        pc["plot"].save(f"{plot_filename_tag}_{suffix}.png")
-
-    # ── Optional animation (uses last REINFORCE episode if available) ──
-    if animation_plot and "REINFORCE" in [e.upper() for e in experiments]:
-        from REINFORCE import REINFORCE_Agent, run_reinforce
-        from Agent import trained_nn_policy
-
-        rc = reinforce_config or {}
-        actor_hidden_nn = np.asarray(rc.get("actor_hidden_nn", np.array([32, 32])), dtype=np.int32)
-        actor_lr = np.atleast_1d(np.asarray(rc.get("actor_lr", np.array([0.005])), dtype=np.float32))
-        gamma = float(rc.get("gamma", 0.99))
-
-        torch.manual_seed(base_seed)
-        agent = REINFORCE_Agent(
-            actor_hidden_nn=actor_hidden_nn,
-            actor_lr=float(actor_lr[0]),
-            gamma=gamma,
-        )
-        test_env = environ.CartPoleEnvironment(
-            max_episode_length=max_episode_length, render_mode="rgb_array",
-        )
-        run_reinforce(agent, test_env, n_timesteps=n_timesteps,
-                      eval_interval=eval_interval, truncation_step=max_episode_length)
-        anim = CartPoleAgentPlot(
-            test_env, title="CartPole Agent Plot",
-            curve_plot=curve_plot, animation_plot=animation_plot,
-        )
-        anim.test_one_episode(
-            test_env,
-            policy=lambda obs: trained_nn_policy(agent.actor, obs),
-        )
-
-    if curve_plot or animation_plot:
-        plt.show(block=show_curve_plots)
-
-    total_time = (time.perf_counter() - start_time) / 60.0
-    with open("output.log", "w", encoding="utf-8") as f:
-        f.write(f"Total execution time: {total_time:.3f} minutes\n")
-    print(f"\nExperiment finished in {total_time:.3f} minutes.")
-
-
-
-
-################[ Main Execution Block             ]################
-if __name__ == "__main__":
-    base_seed = 47
-    env=environ.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array",seed=base_seed)
-    plot=CartPoleAgentPlot(env, title="Test CartPole Agent Plot", curve_plot=False)
-    preview_animation = plot.test_one_episode(env=env, policy=test_policy)
-    show_curve_plots = False
-    plt.show(block=show_curve_plots)
-####################################################################
-
+# ── Helper functions ─────────────────────────────────────────────────────────
 
 def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
     if plot_smoothing_window is None:
@@ -712,7 +352,10 @@ def average_over_repetitions(
     plot_smoothing_window=None,
     return_raw=False,
 ):
-    """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
+    """Run ``n_repetitions`` of A2C and return curve statistics."""
+
+    if str(method).upper() != "A2C":
+        raise ValueError("This trimmed CartPole project only supports A2C.")
 
     returns_over_repetitions = []
     timesteps = None
@@ -733,7 +376,7 @@ def average_over_repetitions(
                     run_seed = base_seed + rep
                     future = executor.submit(
                         _run_single_repetition,
-                        policy_based_method=method,
+                        policy_based_method="a2c",
                         actor_hidden_nn=actor_hidden_nn,
                         critic_hidden_nn=critic_hidden_nn,
                         actor_lr=actor_lr,
@@ -753,7 +396,7 @@ def average_over_repetitions(
                 pbars = [
                     _create_step_progress_bar(
                         total=n_timesteps,
-                        desc=f"{method.upper()} Rep {rep + 1}/{n_repetitions}",
+                        desc=f"A2C Rep {rep + 1}/{n_repetitions}",
                         position=rep,
                         leave=False,
                     )
@@ -792,7 +435,7 @@ def average_over_repetitions(
         for rep in range(n_repetitions):
             run_seed = base_seed + rep
             rep_returns, rep_timesteps = _run_single_repetition(
-                policy_based_method=method,
+                policy_based_method="a2c",
                 actor_hidden_nn=actor_hidden_nn,
                 critic_hidden_nn=critic_hidden_nn,
                 actor_lr=actor_lr,
@@ -853,86 +496,36 @@ def _run_single_repetition(
     n_actions=2,
     TN_step=10,
 ):
-    """Run one training repetition (pickle-safe for ProcessPoolExecutor)."""
+    """Run one A2C training repetition (pickle-safe for ProcessPoolExecutor)."""
+
+    if str(policy_based_method).lower() != "a2c":
+        raise ValueError("This trimmed CartPole project only supports A2C.")
 
     torch.manual_seed(run_seed)
 
-    if policy_based_method == "REINFORCE":
-        from REINFORCE import REINFORCE_Agent, run_reinforce
-
-        agent = REINFORCE_Agent(
-            actor_hidden_nn=actor_hidden_nn,
-            actor_lr=actor_lr,
-            gamma=gamma,
-            use_critic=False,
-        )
-        env = environ.CartPoleEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
-        rep_returns, rep_timesteps = run_reinforce(
-            agent,
-            env,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            truncation_step=max_episode_length,
-            enable_progress_bar=enable_progress_bar,
-            progress_bar_desc=f"REINFORCE Rep {rep_index + 1}/{n_repetitions}",
-            shared_step_counter=shared_step_counter,
-        )
-    elif policy_based_method == "ac":
-        from AC import AC_Agent, run_ac
-
-        agent = AC_Agent(
-            actor_hidden_nn=actor_hidden_nn,
-            critic_hidden_nn=critic_hidden_nn,
-            actor_lr=actor_lr,
-            critic_lr=critic_lr,
-            gamma=gamma,
-        )
-        env = environ.CartPoleEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
-        rep_returns, rep_timesteps = run_ac(
-            agent,
-            env,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            enable_progress_bar=enable_progress_bar,
-            progress_bar_desc=f"AC Rep {rep_index + 1}/{n_repetitions}",
-            progress_bar_position=rep_index if enable_progress_bar else None,
-            shared_step_counter=shared_step_counter,
-        )
-    elif policy_based_method == "a2c":
-        from A2C import A2C_Agent, run_a2c
-
-        agent = A2C_Agent(
-            critic_lr=critic_lr,
-            critic_hidden_nn=critic_hidden_nn,
-            TN_step=TN_step,
-            n_actions=n_actions,
-            n_agent_state_elements=n_agent_state_elements,
-            actor_hidden_nn=actor_hidden_nn,
-            actor_lr=actor_lr,
-            gamma=gamma,
-        )
-        env = environ.CartPoleEnvironment(
-            max_episode_length=max_episode_length,
-            render_mode="rgb_array",
-        )
-        rep_returns, rep_timesteps = run_a2c(
-            agent,
-            env,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            truncation_step=max_episode_length,
-            enable_progress_bar=enable_progress_bar,
-            progress_bar_desc=f"A2C Rep {rep_index + 1}/{n_repetitions}",
-            progress_bar_position=rep_index if enable_progress_bar else None,
-            shared_step_counter=shared_step_counter,
-        )
-    else:
-        raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
-
+    agent = A2C_Agent(
+        critic_lr=critic_lr,
+        critic_hidden_nn=critic_hidden_nn,
+        TN_step=TN_step,
+        n_actions=n_actions,
+        n_agent_state_elements=n_agent_state_elements,
+        actor_hidden_nn=actor_hidden_nn,
+        actor_lr=actor_lr,
+        gamma=gamma,
+    )
+    env = environ.CartPoleEnvironment(
+        max_episode_length=max_episode_length,
+        render_mode="rgb_array",
+    )
+    rep_returns, rep_timesteps = run_a2c(
+        agent,
+        env,
+        n_timesteps=n_timesteps,
+        eval_interval=eval_interval,
+        truncation_step=max_episode_length,
+        enable_progress_bar=enable_progress_bar,
+        progress_bar_desc=f"A2C Rep {rep_index + 1}/{n_repetitions}",
+        progress_bar_position=rep_index if enable_progress_bar else None,
+        shared_step_counter=shared_step_counter,
+    )
     return rep_returns, rep_timesteps

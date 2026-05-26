@@ -20,12 +20,12 @@ from Library.Library_networks import Policy_NN, Value_NN
 class BaseAgent:
     """Base agent for policy-gradient methods on CartPole.
 
-    Subclasses (REINFORCE, AC, A2C, A3C) must override `update()`.
+    Subclasses must override `update()`.
 
     The actor is a Policy_NN (sigmoid curve output → P(action=1|s)).
     The critic is a Value_NN:
-        - V_phi(s) for advantage-based methods (AC, A2C, A3C)
-        - Q_phi(s) when an explicit Q critic is desired (Like DQN - Optional for this project)
+        - V_phi(s) for value-based methods
+        - Q_phi(s) when an explicit Q critic is desired
     """
 
     def __init__(self, actor_hidden_nn=np.array([16, 16]),
@@ -36,10 +36,10 @@ class BaseAgent:
         self.actor = Policy_NN(nn_hidden_layer_widths=actor_hidden_nn)
         self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=actor_lr)
 
-        # Do not use critic for REINFORCE (use_critic=False), but set up critic network and optimizer if critic methods are used (AC, A2C, A3C - use_critic=True). 
+        # Set up the critic network and optimizer only when requested.
         self.use_critic = use_critic
         # The critic_type determines whether it's a state-value (V) or action-value (Q) critic.
-        self.critic_type = critic_type  # 'V' for state-value (AC, A2C, A3C), 'Q' for action-value (explicit Q critic)
+        self.critic_type = critic_type
         
         if use_critic:
             # Critic (V_phi or Q_phi)
@@ -62,15 +62,15 @@ class BaseAgent:
         log_prob = dist.log_prob(action)
         return int(action.item()), log_prob.squeeze()
 
-    ###### !!! Only for critic-based methods (AC, A2C, A3C) !!! ######
-    def get_value(self, obs):  # Get V_phi(s) or Q_phi(s) from the critic network, depending on critic_type. Returns a scalar value (V) or a vector of action values (Q). If no critic is used, returns 0.0.
-        """Get either V_phi(s) or Q_phi(s) from the critic network, depending on critic_type. Returns a scalar value (V) or a vector of action values (Q). If no critic is used, returns 0.0."""
+    ###### !!! Only for critic-based methods !!! ######
+    def get_value(self, obs):
+        """Get either V_phi(s) or Q_phi(s) from the critic network, depending on critic_type."""
         if self.critic is None:
             return torch.tensor(0.0)
         state = torch.as_tensor(obs, dtype=torch.float32)
         return self.critic(state).squeeze()
 
-    ### Every method (REINFORCE, AC, A2C, A3C) must implement its own update() method ###
+    ### Every method must implement its own update() method ###
     def update(self, **kwargs):
         raise NotImplementedError('Subclasses must implement their specific update method')
 
@@ -86,8 +86,7 @@ class BaseAgent:
 
     def evaluate(self, n_eval_episodes=30, max_steps=500):
         """Evaluate current policy greedily (deterministic: P >= 0.5 → action 1)."""
-        # create a new environment instance for evaluation (to avoid interfering with training env). Set render_mode to None for faster evaluation. You can set it to "rgb_array" if you want to visualize the evaluation episodes (but this will be slower).
-        env= Environment.CartPoleEnvironment(max_episode_length=max_steps, render_mode=None)  # Create a new environment instance for evaluation (to avoid interfering with training env). Set render_mode to None for faster evaluation. You can set it to "rgb_array" if you want to visualize the evaluation episodes (but this will be slower). 
+        env = Environment.CartPoleEnvironment(max_episode_length=max_steps, render_mode="rgb_array")
         total_returns = []
         for _ in range(n_eval_episodes):
             obs, _ = env.reset()
@@ -99,7 +98,7 @@ class BaseAgent:
                     prob = torch.sigmoid(logit).item()
                 action = 1 if prob >= 0.5 else 0
                 obs, reward, done, truncated, info = env.step(action)
-                ep_return += reward
+                ep_return += float(reward)
                 if done or truncated:
                     break
             total_returns.append(ep_return)

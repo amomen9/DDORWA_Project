@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from typing import Any, cast
 
-from Environment import CartPoleEnvironment
+from CartPole_PolicyBased.Environment import CartPoleEnvironment
 from Library.Helper_math import average_over_repetitions, smooth
 from Library.Library_plotting import LearningCurvePlot
 from tqdm import tqdm
@@ -50,13 +50,13 @@ class A2C_Agent(BaseAgent):
         self.opt_actor = torch.optim.Adam(self.policy.parameters(), lr=actor_lr)
         self.opt_critic = torch.optim.Adam(self.value_func.parameters(), lr=critic_lr)
 
-    def select_action(self, obs):
+    def select_action(self, obs) -> tuple[int, torch.Tensor]:
         """Sample an action from the policy."""
 
         probs = self.policy(obs)
         dist = torch.distributions.Categorical(probs)
         action = dist.sample()
-        return action.item(), dist.log_prob(action)
+        return int(action.item()), dist.log_prob(action)
 
     def compute_returns(self, rewards, next_states, dones):
         """Compute the n-step return estimate for each timestep."""
@@ -173,8 +173,8 @@ def run_a2c(
 ):
     """A2C training loop with eval-interval return recording.
 
-    Progress handling mirrors the REINFORCE loop so parent-owned parallel
-    tqdm bars behave consistently across algorithms.
+    Progress handling matches the shared policy-gradient loop so parent-owned
+    parallel tqdm bars behave consistently across runs.
     """
 
     data_count = math.ceil(n_timesteps / eval_interval)

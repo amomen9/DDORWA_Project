@@ -15,7 +15,7 @@ import gymnasium as gym
 
 # Begin Class CartPoleEnvironment ##############################################################
 class CartPoleEnvironment:
-    ''' CartPole-v1 environment wrapper for REINFORCE & Actor-Critic training
+    ''' CartPole-v1 environment wrapper for policy-gradient training
         (based on gymnasium CartPole-v1, https://gymnasium.farama.org/environments/classic_control/cart_pole/)
         Wraps the gymnasium CartPole environment in a class interface similar to the course framework.
     '''

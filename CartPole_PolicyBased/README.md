@@ -1,17 +1,12 @@
-# CartPole-v1 REINFORCE, Actor-Critic, A2C, and DQN — Comparative Study
+# CartPole-v1 A2C — Comparative Study
 
 Repository for the Reinforcement Learning course assignment (Leiden University) — **policy-gradient and actor-critic methods on CartPole-v1**.
 
 ## Overview
 
-This project implements and compares multiple reinforcement learning agents for the [Gymnasium CartPole-v1](https://gymnasium.farama.org/environments/classic_control/cart_pole/) environment:
+This project implements and evaluates **Advantage Actor-Critic (A2C)** for the [Gymnasium CartPole-v1](https://gymnasium.farama.org/environments/classic_control/cart_pole/) environment.
 
-- **REINFORCE**
-- **Actor-Critic (AC)**
-- **Advantage Actor-Critic (A2C)**
-- **DQN** reuse from the previous assignment
-
-The experiment pipeline is driven by `Experiment.py`, which defines the global run settings and algorithm-specific hyperparameters. By default, the script runs **REINFORCE only**; the other algorithms can be enabled by toggling the corresponding `include_*_in_training` flags.
+The experiment pipeline is driven by `Experiment.py`, which defines the global run settings and algorithm-specific hyperparameters.
 
 ## Environment
 
@@ -29,76 +24,32 @@ The project is configured to reuse existing disk data when available, which keep
 - `functions.py` — core experiment execution utilities
 - `facilitation_functions.py` — result extraction, Excel helpers, and job-building utilities
 - `Helper.py` — shared helper functions
-- `Agent.py` — agent logic shared across algorithms
+- `Agent.py` — agent logic used by the training pipeline
 - `Environment.py` — environment wrapper / interaction logic
-- `REINFORCE.py` — REINFORCE implementation
-- `AC.py` — actor-critic implementation
 - `A2C.py` — advantage actor-critic implementation
-- `assignment2_repo/` — previous assignment code reused for DQN
+- `assignment2_repo/` — legacy assignment code reused for comparison and supporting utilities
 - `Assignment_3.pdf` — assignment statement
 - `requirements.txt` — Python dependencies
-- `A2C algorithm from book.png`, `AC algorithm from book.png`, `REINFORCE algorithm from book.png` — reference figures
+- `A2C algorithm from book.png` — reference figure
 - `test_anim.gif` — example animation artifact
 
 ## Architecture & Implementation Details
 
 ### Neural Network Modules
 
-The policy and value function approximators are defined per algorithm and use compact multilayer perceptrons tuned for CartPole-v1:
+The policy and value function approximators are defined for A2C and use compact multilayer perceptrons tuned for CartPole-v1:
 
-- **REINFORCE:** actor network with hidden layers `[32, 32]`
-- **AC:** actor network `[64, 64]`, critic network `[128, 128]`
 - **A2C:** actor network `[64, 64]`, critic network `[128, 128]`
-- **DQN:** Q-network `[128, 128]`
 
 ### Training Loop
 
-Each algorithm module handles its own learning updates, while the shared experiment pipeline coordinates repeated runs, logging, smoothing, and benchmarking. The training loop is parameterized through the dictionaries in `Experiment.py`, so experiments can be reproduced or swept with minimal code changes.
+The algorithm module handles its own learning updates, while the shared experiment pipeline coordinates repeated runs, logging, smoothing, and benchmarking. The training loop is parameterized through the dictionaries in `Experiment.py`, so experiments can be reproduced or swept with minimal code changes.
 
 ### Target Network
 
 Target network updates are used where applicable:
 
-- **AC:** `TN_step = 10`
 - **A2C:** `TN_step = 10`
-- **DQN:** `TN_active = True`, `TN_step = 100`
-
-### Experience Replay
-
-Experience replay is enabled for DQN:
-
-- `ER_active = True`
-- `ER_replay_buffer_size = 80000`
-- `ER_batch_size = 64`
-- `ER_min_replay_size = 2000`
-- `ER_sample_train_frequency = 1`
-- `ER_replay_ratio = 1.0`
-
-### Exploration Strategies
-
-DQN uses epsilon-greedy exploration by default:
-
-- `exploration_method = "egreedy"`
-- `epsilons = [0.05]`
-- `epsilon_start = 0.05`
-- `epsilon_end = 0.05`
-- `epsilon_decay = 1`
-- `epsilon_decay_interval = 0`
-
-A softmax exploration sweep is also defined:
-
-- `softmax_temps = [1.0, 0.5, 0.1]`
-
-### Experiment Orchestrator
-
-`Experiment.py` is the single source of truth for:
-
-- global run settings
-- which algorithms are included in the run
-- per-algorithm hyperparameter sweeps
-- plotting / smoothing configuration
-- benchmark selection
-- reproducibility seeds
 
 ## Hyperparameters (Optimal Configuration)
 
@@ -120,25 +71,6 @@ A softmax exploration sweep is also defined:
 | `max_episode_length` | `500` |
 | `base_seed` | `42` |
 
-### REINFORCE
-
-| Parameter | Value |
-|---|---:|
-| `gamma` | `[0.99]` |
-| `actor_lr` | `[0.001, 0.0005, 0.0001]` |
-| `actor_hidden_nn` | `[[32, 32]]` |
-
-### Actor-Critic (AC)
-
-| Parameter | Value |
-|---|---:|
-| `gamma` | `[0.99]` |
-| `actor_lr` | `[0.001]` |
-| `actor_hidden_nn` | `[[64, 64]]` |
-| `critic_lr` | `[0.001]` |
-| `critic_hidden_nn` | `[[128, 128]]` |
-| `TN_step` | `[10]` |
-
 ### Advantage Actor-Critic (A2C)
 
 | Parameter | Value |
@@ -149,29 +81,6 @@ A softmax exploration sweep is also defined:
 | `critic_lr` | `[0.01]` |
 | `critic_hidden_nn` | `[[128, 128]]` |
 | `TN_step` | `[10]` |
-
-### DQN
-
-| Parameter | Value |
-|---|---:|
-| `gamma` | `0.99` |
-| `learning_rate` | `[0.001]` |
-| `nn_hidden_layer_widths` | `[[128, 128]]` |
-| `exploration_method` | `"egreedy"` |
-| `epsilons` | `[0.05]` |
-| `epsilon_start` | `0.05` |
-| `epsilon_end` | `0.05` |
-| `epsilon_decay` | `1` |
-| `epsilon_decay_interval` | `0` |
-| `softmax_temps` | `[1.0, 0.5, 0.1]` |
-| `TN_active` | `[True]` |
-| `TN_step` | `[100]` |
-| `ER_active` | `[True]` |
-| `ER_replay_buffer_size` | `80000` |
-| `ER_batch_size` | `[64]` |
-| `ER_min_replay_size` | `2000` |
-| `ER_sample_train_frequency` | `[1]` |
-| `ER_replay_ratio` | `1.0` |
 
 ## Setup
 
@@ -205,19 +114,13 @@ The project dependencies are listed in `requirements.txt`:
 
 ## Usage
 
-### Run the Full Experiment
+### Run the Experiment
 
 Run the experiment entrypoint directly:
 
 ```bash
 python Experiment.py
 ```
-
-By default, only `REINFORCE` is enabled in `Experiment.py`. To run other algorithms, set the corresponding flags to `True`:
-
-- `include_AC_in_training`
-- `include_A2C_in_training`
-- `include_DQN_in_training`
 
 ### Test the Environment
 
@@ -237,12 +140,9 @@ This enables learning-curve visualization and optional CartPole animation output
 Adjust the configuration dictionaries in `Experiment.py`:
 
 - `global_config`
-- `reinforce_config`
-- `ac_config`
 - `a2c_config`
-- `dqn_config`
 
-This is the intended entry point for changing architectures, learning rates, replay settings, or benchmark settings.
+This is the intended entry point for changing architectures, learning rates, target-network settings, or benchmark settings.
 
 ### PyTorch Compilation Settings
 
@@ -261,9 +161,9 @@ If you rerun the experiments with different hyperparameters, the resulting curve
 ## Key Design Decisions
 
 - **Single configuration entrypoint:** all important run settings live in `Experiment.py`
-- **Algorithm separation:** each method has its own module for clarity and maintainability
+- **Algorithm separation:** the A2C method has its own module for clarity and maintainability
 - **Shared experiment tooling:** common logging, plotting, and Excel handling are centralized
-- **Legacy DQN reuse:** the DQN implementation from assignment 2 is preserved in `assignment2_repo/`
+- **Legacy assignment reuse:** supporting code from the previous assignment is preserved in `assignment2_repo/`
 - **Reproducibility:** repeated runs use a fixed base seed and a consistent experiment structure
 
 ## License
