@@ -101,7 +101,7 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
         state = torch.as_tensor(obs, dtype=torch.float32)
         return self.critic(state).squeeze()
 
-    def update(self, **kwargs):
+    def update(self):
         raise NotImplementedError("Subclasses must implement their specific update method")
 
     def compute_discounted_returns(self, rewards):
@@ -114,7 +114,7 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
             returns[t] = G
         return returns
 
-    def evaluate(self, n_eval_episodes=10, print_details=False):
+    def evaluate(self, n_eval_episodes=10):
         """Evaluate current policy greedily (argmax over masked logits) on the env."""
         total_returns = []
         for _ in range(n_eval_episodes):

@@ -12,7 +12,6 @@ import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
-import matplotlib.animation  # noqa: F401  (needed for the matplotlib animation backend)
 import torch
 import torch.nn as nn
 
@@ -20,7 +19,7 @@ import torch.nn as nn
 # Begin Class TSPAgentPlot ##############################################################
 class TSPAgentPlot:
     ''' Class for plotting TSP agent behavior during training '''
-    def __init__(self, env, title=None, curve_plot=False, animation_plot=False):
+    def __init__(self, env, title=None, curve_plot=False):
         self.env = env
         if curve_plot:
             self.fig,self.ax = visplt.subplots()
@@ -119,12 +118,23 @@ class TSPAgentPlot:
 # Begin Class LearningCurvePlot ##############################################################
 class LearningCurvePlot:
 
-    def __init__(self,title=None):
-        self.fig,self.ax = plt.subplots()
+    def __init__(self, title=None, title_fontsize=14, summary_text=None, summary_fontsize=10):
+        self.fig, self.ax = plt.subplots()
         self.ax.set_xlabel('Timestep')
         self.ax.set_ylabel('Episode Return')
+        self._title_fontsize = title_fontsize
+        self._summary_fontsize = summary_fontsize
         if title is not None:
-            self.ax.set_title(title)
+            self.fig.suptitle(title, fontsize=title_fontsize, y=0.985)
+        if summary_text is not None:
+            self.fig.text(
+                0.5,
+                0.945,
+                summary_text,
+                ha="center",
+                va="top",
+                fontsize=summary_fontsize,
+            )
 
     def add_curve(self, x, y, label=None, ls="solid", color=None):
         ''' y: vector of average reward results
@@ -176,13 +186,13 @@ class LearningCurvePlot:
             labelspacing=0.25,
             borderaxespad=0.3,
         )
-        self.fig.tight_layout()
+        self.fig.tight_layout(rect=(0, 0, 1, 0.90))
         output_path = name
         if not os.path.isabs(name):
             os.makedirs("plots", exist_ok=True)
             output_path = os.path.join("plots", os.path.basename(name))
 
-        from .Helper_progress import get_unique_filepath
+        from .Helper_progress_bar import get_unique_filepath
         output_path = get_unique_filepath(output_path)
         self.fig.savefig(output_path, dpi=300)
         return output_path

@@ -19,8 +19,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import torch
 
-from .Library_plotting import LearningCurvePlot, TSPAgentPlot
-from .Library_networks import trained_nn_policy
+from .Library_plotting import LearningCurvePlot
 from .Library_aggregation import _expand_k_order_configs
 
 
@@ -101,7 +100,7 @@ def run_selected_experiments(
     stochastic_duration_matrix_mean = None
     policy_algos = {str(e).upper() for e in experiments if str(e).upper() in {"A2C", "SAC", "PPO"}}
     if policy_algos and hasattr(env, "reseed_noise") and hasattr(env, "stochastic_duration_matrix"):
-        acc = None
+        acc: np.ndarray | None = None
         for rep in range(n_repetitions):
             run_seed = base_seed + rep
             env.reseed_noise(run_seed)
@@ -109,7 +108,8 @@ def run_selected_experiments(
             if acc is None:
                 acc = np.zeros_like(mat, dtype=np.float64)
             acc += mat.astype(np.float64)
-        stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
+        if acc is not None:
+            stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
 
     from .Helper_jobs import (
         _build_a2c_jobs,
@@ -122,7 +122,7 @@ def run_selected_experiments(
         _load_results_from_excel,
         save_algorithm_workbook,
     )
-    from .Helper_parallel import _run_pending_parallel
+    from .Helper_parallel_run import _run_pending_parallel
 
     curve_confidence_interval = float(curve_confidence_interval)
     if curve_confidence_interval < 0.0 or curve_confidence_interval >= 1.0:
@@ -204,23 +204,29 @@ def run_selected_experiments(
         raise AttributeError("Environment must expose 'n_cities' (or 'n') for plot titles.")
     n_cities = int(n_cities)
 
+    best_cost = gc.get("TSP_Best_Cost", None)
+    worst_cost = gc.get("TSP_Worst_Cost", None)
+    summary_text = None
+    if best_cost is not None and worst_cost is not None:
+        summary_text = f"Best: {float(best_cost):.2f} - Worst: {float(worst_cost):.2f}"
+
     plot_configs = []
     for window in plot_smoothing_windows:
         window = int(window)
         is_not_smoothed = window <= 1
         if benchmark_returns_raw is not None:
-            benchmark_values = np.asarray(benchmark_returns_raw, dtype=np.float32)
-            benchmark_returns = _apply_optional_smoothing(benchmark_values, window)
+            benchmark_values = cast(np.ndarray, np.asarray(benchmark_returns_raw, dtype=np.float32))
+            benchmark_returns = cast(np.ndarray, _apply_optional_smoothing(benchmark_values, window))
             if optimum_return is not None:
-                benchmark_returns = np.minimum(benchmark_returns, float(optimum_return))
-            pc_benchmark_steps = benchmark_steps
+                benchmark_returns = cast(np.ndarray, np.minimum(benchmark_returns, float(optimum_return)))
+            pc_benchmark_steps = cast(np.ndarray, benchmark_steps)
         else:
             benchmark_returns = None
             pc_benchmark_steps = None
         if is_not_smoothed:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - not smoothed plot")
+            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - not smoothed plot", summary_text=summary_text, summary_fontsize=10)
         else:
-            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - smoothed plot")
+            plot_obj = LearningCurvePlot(title=f"{title_tag} for {n_cities} cities - smoothed plot", summary_text=summary_text, summary_fontsize=10)
         plot_configs.append({
             "window": window,
             "is_not_smoothed": is_not_smoothed,
@@ -249,7 +255,7 @@ def run_selected_experiments(
         algo_job_offsets[algo_upper] = offset
         n_jobs = len(jobs)
         cfg = algo_configs_map[algo_upper]
-        base_filename = _build_algo_filename(algo_upper, cfg, n_repetitions, n_timesteps, eval_interval)
+        base_filename = _build_algo_filename(algo_upper)
         algo_filenames[algo_upper] = base_filename
         excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
 
@@ -362,9 +368,9 @@ def run_selected_experiments(
             benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
             for pc in plot_configs:
-                smoothed = _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"]))
+                smoothed = cast(np.ndarray, _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"])))
                 if optimum_return is not None:
-                    smoothed = np.minimum(smoothed, float(optimum_return))
+                    smoothed = cast(np.ndarray, np.minimum(smoothed, float(optimum_return)))
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
@@ -401,8 +407,6 @@ def run_selected_experiments(
         n_for_ci_fallback,
         curve_ls="solid",
     ):
-        from scipy.stats import t as t_dist
-
         configs = _expand_k_order_configs(
             k_order_aggregation_methods, raw_returns, timesteps, n_repetitions
         )
@@ -414,6 +418,7 @@ def run_selected_experiments(
                 n_for_ci = n_for_ci_fallback
                 label = base_label
             else:
+                assert raw_arr is not None
                 sel = raw_arr[np.asarray(rep_idx, dtype=np.int64), :]
                 lc_raw = np.mean(sel, axis=0).astype(np.float32)
                 if sel.shape[0] > 1:
@@ -586,7 +591,7 @@ def run_selected_experiments(
             fig_combined.tight_layout()
             combined_filename = f"Twin_{plot_filename_tag}_w101-w201-combined.png"
             combined_path = os.path.join(plots_dir, combined_filename)
-            from .Helper_progress import get_unique_filepath
+            from .Helper_progress_bar import get_unique_filepath
             combined_path = get_unique_filepath(combined_path)
             fig_combined.savefig(combined_path, dpi=300)
             combined_created = True
@@ -622,8 +627,6 @@ def _run_single_repetition(
     n_repetitions=1,
     enable_progress_bar=True,
     shared_step_counter=None,
-    n_agent_state_elements=4,
-    n_actions=2,
     TN_step=10,
     alpha=0.2,
     alpha_lr=0.001,

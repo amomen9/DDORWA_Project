@@ -8,18 +8,15 @@ References: Section 5.3 (slides 16-17), Section 5.4 (slides 19-21),
 and method comparison note on slide 18.
 """
 
+import os
 import sys
 import copy
 
 import numpy as np
 
 from Library.Library_experiments import run_selected_experiments
-from TSP_DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
-from Library.Library_env_elements import (
-    format_tour,
-    generate_random_duration_matrix,
-)
+from Library.Library_env_elements import generate_random_duration_matrix
 from TSP_solve_classic_DP import (
     _build_route_equivalency_rows,
     _format_route_equivalency_table,
@@ -92,6 +89,9 @@ def Test_TSP():
     dp_env = copy.deepcopy(env)
     env = None
 
+    best_cost = None if result is None else result["average"]["cost"]
+    worst_cost = None if result is None else result["global_worst"]["cost"]
+
     global_config = {
         "MIN_UNUSED_CPU_CORES": 4,
         "n_repetitions": 10,
@@ -112,7 +112,7 @@ def Test_TSP():
                 "k_order_max": [r"$k_{\max}$: ", True],
                 "k_order_min": [r"$k_{\min}$: ", True],
                 "k_order_median": [r"$k_{\mathrm{med}}$: ", True],
-                "k_order_cluster": [r"clust: ", True],
+                "k_order_cluster": [r"clt: ", True],
             },
         },
         "benchmark_curve": 1,
@@ -122,7 +122,9 @@ def Test_TSP():
         "curve_shaded_area_opacity": 0.05,
         "curve_plot": True,
         "animation_plot": False,
-        "TSP_Optimal_Cost": None if result is None else result["average"]["cost"],
+        "TSP_Optimal_Cost": best_cost,
+        "TSP_Best_Cost": best_cost,
+        "TSP_Worst_Cost": worst_cost,
         "use_existing_disk_data": True,
         "Environment": dp_env,
         "n_timesteps": 2e5,
@@ -137,7 +139,7 @@ def Test_TSP():
     }
 
     included_algorithms = {
-        "A2C": True,
+        "A2C": False,
         "PPO": True,
         "SAC": True,
     }
@@ -148,7 +150,7 @@ def Test_TSP():
         "actor_hidden_nn": [[64, 64]],
         "critic_lr": [0.01],
         "critic_hidden_nn": [[128, 128]],
-        "FULL_EPISODE_UPDATES": [True, False],
+        "FULL_EPISODE_UPDATES": [True],
         "TN_step": [10],
         "legend_parameters": {
             "gamma": [r"$\gamma$:", True],
@@ -184,8 +186,8 @@ def Test_TSP():
             "TN_step": [r"TN:", False],
             "alpha": [r"$\alpha_{ent}$:", True],
             "alpha_lr": [r"$\alpha_{ent}$-lr:", True],
-            "auto_tune_alpha": [r"Auto-$\alpha$:", False],
-            "target_entropy_ratio": [r"Target-$H$ ratio:", True],
+            "auto_tune_alpha": [r"At-$\alpha$:", False],
+            "target_entropy_ratio": [r"$H$$r$:", True],
             "tau": [r"$\tau$:", False],
         },
     }
@@ -210,12 +212,14 @@ def Test_TSP():
             "critic_hidden_nn": [r"C-NN", False],
             "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
             "gae_lambda": [r"$\lambda_{GAE}$:", True],
-            "clip_epsilon": [r"clip $\epsilon$:", True],
-            "n_epochs": [r"epochs:", True],
-            "entropy_coef": [r"ent coef:", False],
-            "value_coef": [r"val coef:", False],
+            "clip_epsilon": [r"$\eps$:", True],
+            "n_epochs": [r"epc:", True],
+            "entropy_coef": [r"ent:", False],
+            "value_coef": [r"val:", False],
         },
     }
+
+    os.environ["MIN_UNUSED_CPU_CORES"] = str(int(global_config.get("MIN_UNUSED_CPU_CORES", 2)))
 
     _baseline_model = global_config.get("baseline_model")
     if _baseline_model:

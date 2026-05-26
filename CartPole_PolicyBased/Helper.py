@@ -12,23 +12,9 @@ Contains file/Excel utility helpers and algorithm job builders.
 """
 
 import os
-import shutil
-import time
-import ast
-import glob
-from copy import copy
-from datetime import datetime
-from functools import lru_cache
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from typing import Any, Tuple
 import numpy as np
-from openpyxl import Workbook, load_workbook
-from openpyxl.utils import get_column_letter
-import pandas as pd
-from tqdm import tqdm
-from multiprocessing import Manager
 import matplotlib.pyplot as plt
-import matplotlib.pyplot as visplt
+from tqdm import tqdm
 from scipy.signal import savgol_filter
 from scipy.stats import t as t_dist
 
@@ -65,13 +51,14 @@ class LearningCurvePlot:
     def add_curve(self, x, y, label=None, ls="solid", color=None):
         ''' y: vector of average reward results
         label: string to appear as label in plot legend '''
-        plot_kwargs = {"ls": ls}
-        if color is not None:
-            plot_kwargs["color"] = color
-        if label is not None:
-            self.ax.plot(x, y, label=label, **plot_kwargs)
+        if label is not None and color is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls, color=color)
+        elif label is not None:
+            self.ax.plot(x, y, label=label, linestyle=ls)
+        elif color is not None:
+            self.ax.plot(x, y, linestyle=ls, color=color)
         else:
-            self.ax.plot(x, y, **plot_kwargs)
+            self.ax.plot(x, y, linestyle=ls)
 
     def add_shaded_ci(self, x, y_mean, y_std, n, alpha=0.2, fill_opacity=0.15, y_lower_cap=None, y_upper_cap=None, color=None):
         '''Add a shaded confidence band around the mean curve.
@@ -91,7 +78,7 @@ class LearningCurvePlot:
                              alpha=fill_opacity, color=color)
     
     def set_ylim(self,lower,upper):
-        self.ax.set_ylim([lower,upper])
+        self.ax.set_ylim(lower,upper)
 
     def add_hline(self,height,label):
         self.ax.axhline(height,ls='--',c='k',label=label)
@@ -122,32 +109,6 @@ def smooth(y, window, poly=2):
     window: size of the smoothing window '''
     return savgol_filter(y,window,poly)
 
-### One suggested simplest policy {eps, 1-eps} is below, however, I implement the one that was mentioned in the assignment instead.
-#def egreedy(Qa_s, eps):
-#    ''' Qa_s: vector of action values for state s
-#        epsilon: exploration parameter '''
-#    if np.random.rand() < eps:
-#        return np.random.randint(0,len(Qa_s)) # Explore action space
-#    else:
-#        return argmax(Qa_s) # Exploit learned values
-
-def egreedy(Qa_s, eps):
-    """
-    Sample one action using epsilon-greedy policy
-    Qa_s: 1D array of Q-values for current state's actions
-    eps: epsilon in the closed boundary [0,1]
-    """
-    n_A = len(Qa_s)     # number of actions
-    greedy_a = argmax(Qa_s)  # tie breaking argmax()
-    # Base probability for all actions, fill probs matrix with the same values (will not sum up to 1 yet)
-    probs = np.full(n_A, eps / n_A, dtype=float)
-    # Greedy action gets the remaining probability mass (1 - eps) plus its share of the exploration probability (eps/n_A)
-    probs[greedy_a] = 1.0 - eps * (n_A - 1) / n_A
-    selected_action = np.random.choice(n_A, p=probs)
-    # Sample action from this distribution
-    return selected_action
-
-
 def argmax(x):
     ''' Own variant of np.argmax with random tie breaking '''
     try:
@@ -155,42 +116,4 @@ def argmax(x):
     except:
         return np.argmax(x)
 
-def linear_anneal(t,T,start,final,percentage):
-    ''' Linear annealing scheduler
-    t: current timestep
-    T: total timesteps
-    start: initial value
-    final: value after percentage*T steps
-    percentage: percentage of T after which annealing finishes
-    ''' 
-    final_from_T = int(percentage*T)
-    if t > final_from_T:
-        return final
-    else:
-        return final + (start - final) * (final_from_T - t)/final_from_T
-
-################[ Policy_NN Class              ]################
-def softmax(x, temp):   # aka Boltzmann policy (Mentioned in Assignment 1 as Boltzmann in the assignment)
-    ''' Computes the softmax of vector x with temperature parameter 'temp' '''
-    x = x / temp # scale by temperature
-    z = x - max(x) # substract max to prevent overflow of softmax
-    probs = np.exp(z)/np.sum(np.exp(z)) # compute softmax
-    selected_action = np.random.choice(len(x), p=probs) # Sample action from
-    return int(selected_action)
 ####################################################################
-
-
-
-if __name__ == '__main__':
-    # Test Learning curve plot
-    # x = np.arange(100)
-    # y = 0.01*x + np.random.rand(100) - 0.4 # generate some learning curve y
-    # LCTest = LearningCurvePlot(title="Test Learning Curve")
-    # LCTest.add_curve(x,y,label='method 1')
-    # LCTest.add_curve(x,smooth(y,window=35),label='method 1 smoothed')
-    # LCTest.save(name='learning_curve_test.png')
-    import Environment
-    env = Environment.CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array")
-    CartPole_plot = CartPoleAgentPlot(env, title="Test CartPole Agent Plot", plot=False)
-    anim = CartPole_plot.test_episode(env, policy="test_policy")
-    visplt.show()

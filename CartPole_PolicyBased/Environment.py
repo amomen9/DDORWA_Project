@@ -8,7 +8,6 @@ By Thomas Moerland
 import matplotlib
 # matplotlib.use('Qt5Agg') # 'TkAgg'
 matplotlib.use('TkAgg') # 'TkAgg'
-import numpy as np
 import matplotlib.pyplot as plt
 import time
 import gymnasium as gym

@@ -1,12 +1,7 @@
 import math
-import os
-import time
 
 import numpy as np
-import torch
 from tqdm import tqdm
-
-from TSP_SAC_Agent import TSP_SAC_Agent
 
 
 def run_TSP_sac(agent, env, n_timesteps=200000, eval_interval=250,

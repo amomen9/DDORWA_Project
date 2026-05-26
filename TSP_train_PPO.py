@@ -1,12 +1,7 @@
 import math
-import os
-import time
 
 import numpy as np
-import torch
 from tqdm import tqdm
-
-from TSP_PPO_Agent import TSP_PPO_Agent
 
 
 def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,

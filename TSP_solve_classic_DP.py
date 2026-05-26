@@ -23,12 +23,17 @@ from Library.Library_env_elements import format_tour, subsets_of_size
 _EPS = 1e-9
 
 
-def _compute_held_karp_dp_table(duration_matrix: np.ndarray) -> np.ndarray:
+def _compute_held_karp_dp_table(duration_matrix: np.ndarray, reuse_table: np.ndarray | None = None) -> np.ndarray:
     """Build the Held-Karp bottom-up DP table for a duration matrix."""
     dist = np.asarray(duration_matrix, dtype=float)
     n = len(dist)
 
-    dp = np.full((1 << n, n), np.nan, dtype=float)
+    expected_shape = (1 << n, n)
+    if reuse_table is not None and getattr(reuse_table, "shape", None) == expected_shape:
+        dp = reuse_table
+        dp.fill(np.nan)
+    else:
+        dp = np.full(expected_shape, np.nan, dtype=float)
 
     if n <= 1:
         return dp
@@ -504,7 +509,7 @@ def run_single_DP_experiment(
     print_report=True,
     print_equivalency_table=True,
 ):
-    """|Immutable| Run DP on one deterministic baseline and one uncertain instance.
+    """|Immutable| Run DP on one best-case baseline, one best expected case, and one global worst-case instance.
 
     Repetitions and averaging have been removed.
 
@@ -514,6 +519,7 @@ def run_single_DP_experiment(
                 (including prints from nested helper calls).
     """
     report_buffer = io.StringIO()
+    result = None
 
     with contextlib.redirect_stdout(report_buffer):
         if env.initialize_dp_table is None:
@@ -533,7 +539,7 @@ def run_single_DP_experiment(
         print(f"\n{'=' * 80}")
         print("  TSP Dynamic Programming Solver")
         print(f"{'=' * 80}")
-        print(f"  DP experiment for {n_cities} cities (deterministic run + single uncertain run for expected values)")
+        print("  DP experiment for {0} cities (best duration, best expected, and global worst duration runs)".format(n_cities))
         print(f"{'=' * 80}")
 
         matrix_name = _infer_preview_matrix_name(label)
@@ -543,8 +549,17 @@ def run_single_DP_experiment(
                 env=env
             )
         )
+        print()
+        print("global_worst_duration_matrix:\n")
+        global_worst_matrix = (
+            np.asarray(env.duration_matrix, dtype=float)
+            + np.asarray(env.potential_uncertainty_matrix, dtype=float)
+            * np.asarray(env.uncertainty_inclusion_matrix, dtype=float)
+        )
+        print(global_worst_matrix)
+        print()
 
-        #--------------------- Deterministic baseline: uncertainty scale 0, no inclusion changes
+        #--------------------- Best case on duration_matrix
         det_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
 
         start = time.perf_counter()
@@ -553,15 +568,18 @@ def run_single_DP_experiment(
         )
         det_elapsed = time.perf_counter() - start
 
-        # The classic DP solver works against the *expected* stochastic matrix
-        # (D + U * I * 0.5), so the held-karp table and the cost validations are
-        # also computed on that same matrix.
         det_matrix = env.duration_matrix
         assert det_matrix is not None
 
         env.destroy_state_table()
+        working_dp_table = None
+        best_dp_table_snapshot = None
+        expected_dp_table_snapshot = None
+        worst_dp_table_snapshot = None
+
         if return_tables:
-            env.DP_Table = _compute_held_karp_dp_table(det_matrix)
+            working_dp_table = _compute_held_karp_dp_table(det_matrix, reuse_table=working_dp_table)
+            best_dp_table_snapshot = np.array(working_dp_table, copy=True)
 
         for t in det_optimal_tours:
             assert env.validate_tour(t), f"Invalid tour: {t}"
@@ -570,44 +588,67 @@ def run_single_DP_experiment(
                 f"Cost mismatch: tour_cost={recomputed}, expected={det_optimal_cost}"
             )
 
-        #--------------------- Uncertain expected single run
-        unc_expected_agent = TSP_DP_Agent(env, scenario_choice="expected")
+        #--------------------- Best case on expected_stochastic_duration_matrix
+        expected_agent = TSP_DP_Agent(env, scenario_choice="expected")
 
         start = time.perf_counter()
-        unc_cost, unc_tours = unc_expected_agent.solve(
+        expected_cost, expected_tours = expected_agent.solve(
             method=method, max_optimal_tours=max_optimal_tours
         )
-        unc_elapsed = time.perf_counter() - start
+        expected_elapsed = time.perf_counter() - start
 
-        unc_expected_matrix = env.expected_stochastic_duration_matrix
-        print(unc_expected_matrix)
-        assert unc_expected_matrix is not None
+        expected_matrix = env.expected_stochastic_duration_matrix
+        assert expected_matrix is not None
 
         env.destroy_state_table()
         if return_tables:
-            env.DP_Table = _compute_held_karp_dp_table(unc_expected_matrix)
+            working_dp_table = _compute_held_karp_dp_table(expected_matrix, reuse_table=working_dp_table)
+            expected_dp_table_snapshot = np.array(working_dp_table, copy=True)
 
-        for t in unc_tours:
+        for t in expected_tours:
             assert env.validate_tour(t), f"Invalid tour: {t}"
-            recomputed = _tour_cost_value(unc_expected_matrix, t)
-            assert abs(recomputed - unc_cost) < _EPS, (
-                f"Cost mismatch: tour_cost={recomputed}, expected={unc_cost}"
+            recomputed = _tour_cost_value(expected_matrix, t)
+            assert abs(recomputed - expected_cost) < _EPS, (
+                f"Cost mismatch: tour_cost={recomputed}, expected={expected_cost}"
             )
 
-        # Reporting reflects the matrix the DP solver actually saw.
+        #--------------------- Worst case on stochastic_duration_matrix
+        worst_matrix = env.stochastic_duration_matrix
+        assert worst_matrix is not None
+
+        worst_agent = TSP_DP_Agent(env, scenario_choice="noise")
+
+        start = time.perf_counter()
+        worst_cost, worst_tours = worst_agent.solve(
+            method=method, max_optimal_tours=max_optimal_tours
+        )
+        worst_elapsed = time.perf_counter() - start
+
+        env.destroy_state_table()
+        if return_tables:
+            working_dp_table = _compute_held_karp_dp_table(worst_matrix, reuse_table=working_dp_table)
+            worst_dp_table_snapshot = np.array(working_dp_table, copy=True)
+
+        for t in worst_tours:
+            assert env.validate_tour(t), f"Invalid tour: {t}"
+            recomputed = _tour_cost_value(worst_matrix, t)
+            assert abs(recomputed - worst_cost) < _EPS, (
+                f"Cost mismatch: tour_cost={recomputed}, expected={worst_cost}"
+            )
+
         det_matrix_for_report = det_matrix
-        avg_matrix_for_report = unc_expected_matrix
+        avg_matrix_for_report = expected_matrix
 
         _print_trial_summary(
             method=method,
             n_repetitions=1,
             det_optimal_cost=det_optimal_cost,
-            avg_cost=unc_cost,
+            avg_cost=expected_cost,
             det_optimal_tours=det_optimal_tours,
-            avg_tours=unc_tours,
+            avg_tours=expected_tours,
             det_matrix=det_matrix_for_report,
             avg_matrix=avg_matrix_for_report,
-            avg_opt_cost=unc_cost,
+            avg_opt_cost=expected_cost,
             max_equivalency_table_rows=max_equivalency_table_rows,
             print_equivalency_table=print_equivalency_table,
         )
@@ -617,23 +658,31 @@ def run_single_DP_experiment(
                 "cost": det_optimal_cost,
                 "tours": det_optimal_tours,
                 "elapsed": det_elapsed,
-                "dp_table": env.DP_Table,
+                "dp_table": best_dp_table_snapshot if best_dp_table_snapshot is not None else np.array([]),
             },
             "average": {
-                "cost": unc_cost,
-                "tours": unc_tours,
-                "dp_table_mean": env.DP_Table if env.DP_Table is not None else np.array([]),
-                "dp_table_var": np.zeros_like(env.DP_Table) if env.DP_Table is not None else np.array([]),
+                "cost": expected_cost,
+                "tours": expected_tours,
+                "elapsed": expected_elapsed,
+                "dp_table_mean": expected_dp_table_snapshot if expected_dp_table_snapshot is not None else np.array([]),
+                "dp_table_var": np.zeros_like(expected_dp_table_snapshot) if expected_dp_table_snapshot is not None else np.array([]),
                 "repetitions": [{"seed": effective_seed}],
+            },
+            "global_worst": {
+                "cost": worst_cost,
+                "tours": worst_tours,
+                "elapsed": worst_elapsed,
+                "dp_table": worst_dp_table_snapshot if worst_dp_table_snapshot is not None else np.array([]),
             },
             "equivalency_data": {
                 "det_optimal_tours": [list(t) for t in det_optimal_tours],
-                "avg_tours": [list(t) for t in unc_tours],
+                "avg_tours": [list(t) for t in expected_tours],
                 "det_matrix": np.asarray(det_matrix_for_report, dtype=float),
                 "avg_matrix": np.asarray(avg_matrix_for_report, dtype=float),
-                "avg_opt_cost": float(unc_cost) if unc_cost is not None else float("inf"),
+                "avg_opt_cost": float(expected_cost) if expected_cost is not None else float("inf"),
                 "max_equivalency_table_rows": int(max_equivalency_table_rows),
             },
+            "report": report_buffer.getvalue(),
         }
 
     report = report_buffer.getvalue()
@@ -663,7 +712,7 @@ if __name__ == "__main__":
         initialize_dp_table=True,
         seed=0,
     )
-    env.label = "Example (5 cities)"
+    setattr(env, "label", "Example (5 cities)")
 
     res = run_single_DP_experiment(
         env,
@@ -672,4 +721,5 @@ if __name__ == "__main__":
         max_equivalency_table_rows=10,
         return_tables=False,
     )
+    assert res is not None
     print("OK", res["deterministic"]["cost"], res["average"]["cost"])

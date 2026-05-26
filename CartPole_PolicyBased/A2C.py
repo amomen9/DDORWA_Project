@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from typing import Any, cast
+from typing import cast
 
 from CartPole_PolicyBased.Environment import CartPoleEnvironment
 from Library.Helper_math import average_over_repetitions, smooth
@@ -276,8 +276,10 @@ def best_A2C(n_repetitions, n_timesteps, gamma, smoothing_window):
     baseline = pd.read_csv("BaselineDataCartPole.csv")
 
     plot = LearningCurvePlot(title="A2C test")
+    env = CartPoleEnvironment(max_episode_length=500, render_mode="rgb_array")
 
     a2c_results = average_over_repetitions(
+        env=env,
         method="a2c",
         n_repetitions=n_repetitions,
         n_timesteps=n_timesteps,

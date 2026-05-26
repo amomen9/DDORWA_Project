@@ -12,7 +12,7 @@ average_over_repetitions   - Run n repetitions of a policy method and average cu
 """
 import os
 import time as _time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Manager
 
 import numpy as np
@@ -27,30 +27,6 @@ def smooth(y, window, poly=2):
     return savgol_filter(y, window, poly)
 
 
-def linear_anneal(t, T, start, final, percentage):
-    ''' Linear annealing scheduler
-    t: current timestep
-    T: total timesteps
-    start: initial value
-    final: value after percentage*T steps
-    percentage: percentage of T after which annealing finishes
-    '''
-    final_from_T = int(percentage * T)
-    if t > final_from_T:
-        return final
-    else:
-        return final + (start - final) * (final_from_T - t) / final_from_T
-
-
-def boltzmann_action(x, temp):   # aka Boltzmann policy (Mentioned in Assignment 1 as Boltzmann in the assignment)
-    ''' Computes the softmax of vector x with temperature parameter 'temp' '''
-    x = x / temp  # scale by temperature
-    z = x - max(x)  # substract max to prevent overflow of softmax
-    probs = np.exp(z) / np.sum(np.exp(z))  # compute softmax
-    selected_action = np.random.choice(len(x), p=probs)  # Sample action from
-    return int(selected_action)
-
-
 def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
     if plot_smoothing_window is None:
         return learning_curve
@@ -62,6 +38,7 @@ def _apply_optional_smoothing(learning_curve, plot_smoothing_window):
 
 
 def average_over_repetitions(
+    env,
     method,
     n_repetitions,
     n_timesteps,
@@ -78,7 +55,9 @@ def average_over_repetitions(
     TN_step=10,
 ):
     """Run ``n_repetitions`` of the given method and return (mean, std, timesteps)."""
-    from .Helper_progress import _create_step_progress_bar
+    if env is None:
+        raise ValueError("env must be provided")
+    from .Helper_progress_bar import _create_step_progress_bar
     from .Library_experiments import _run_single_repetition
 
     returns_over_repetitions = []

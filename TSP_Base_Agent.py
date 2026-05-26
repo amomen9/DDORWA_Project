@@ -20,6 +20,5 @@ class TSP_Base_Agent:
         self.optimal_cost = None
         self.optimal_tours = []
 
-    def solve(self, *args, **kwargs):
+    def solve(self):
         raise NotImplementedError("Subclasses must implement solve().")
-    

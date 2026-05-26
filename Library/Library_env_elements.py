@@ -191,14 +191,3 @@ def subsets_of_size(n, size):
         for c in combo:
             subset_cities_code += 2**c
         yield subset_cities_code
-
-
-def print_duration_matrix(duration_matrix):
-    """Pretty-print a duration matrix with row/column headers (1-indexed)."""
-    n = len(duration_matrix)
-    header = "     " + "".join(f"{j + 1:>6}" for j in range(n))
-    print(header)
-    print("     " + "-" * (6 * n))
-    for i in range(n):
-        row = f"{i + 1:>3} |" + "".join(f"{duration_matrix[i][j]:>6}" for j in range(n))
-        print(row)

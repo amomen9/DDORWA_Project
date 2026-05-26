@@ -20,7 +20,7 @@ def build_algorithm_filename(algo_name: str) -> str:
     return str(algo_name).upper()
 
 
-def _build_algo_filename(algo_name, algo_config, n_repetitions, n_timesteps, eval_interval):
+def _build_algo_filename(algo_name):
     """Build the workbook filename stem for a single algorithm."""
     return build_algorithm_filename(algo_name)
 

@@ -29,7 +29,6 @@ def _run_pending_parallel(
         | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         | None
     ],
-    tsp_matrix=None,
 ):
     """Run all pending (setting × rep) tasks in a single flat ProcessPoolExecutor.
 
@@ -60,7 +59,7 @@ def _run_pending_parallel(
                     future = executor.submit(
                         _run_single_repetition,
                         env=env,
-                        policy_based_method=kw["policy_based_method"],
+                        policy_based_method=str(job["method"]).lower(),
                         actor_hidden_nn=kw["actor_hidden_nn"],
                         critic_hidden_nn=kw.get("critic_hidden_nn", np.array([64, 64])),
                         actor_lr=kw["actor_lr"],
@@ -97,6 +96,7 @@ def _run_pending_parallel(
             pbars = {}
             rep_to_pbar = {}
             rep_group_size = {}
+            group_progress = {}
             last_seen = {}
 
             physical_position = 0
@@ -129,6 +129,7 @@ def _run_pending_parallel(
                     )
                     pbars[(sp, group_idx)] = pb
                     rep_group_size[(sp, group_idx)] = group_size
+                    group_progress[(sp, group_idx)] = 0.0
 
                     for r in reps:
                         rep_to_pbar[(sp, r)] = (sp, group_idx)
@@ -147,7 +148,11 @@ def _run_pending_parallel(
                         if delta > 0:
                             pkey = rep_to_pbar[(sp, r)]
                             group_size = rep_group_size[pkey]
-                            pbars[pkey].update(delta / float(group_size))
+                            group_progress[pkey] += delta / float(group_size)
+                            whole_steps = int(group_progress[pkey])
+                            if whole_steps > 0:
+                                pbars[pkey].update(whole_steps)
+                                group_progress[pkey] -= whole_steps
                             last_seen[(sp, r)] = cur
 
                     for f in list(futures):
@@ -161,7 +166,11 @@ def _run_pending_parallel(
                             prev = last_seen.get((sp, r), 0)
                             remaining = n_timesteps - prev
                             if remaining > 0:
-                                pbars[pkey].update(remaining / float(group_size))
+                                group_progress[pkey] += remaining / float(group_size)
+                                whole_steps = int(group_progress[pkey])
+                                if whole_steps > 0:
+                                    pbars[pkey].update(whole_steps)
+                                    group_progress[pkey] -= whole_steps
                                 last_seen[(sp, r)] = n_timesteps
 
                     time.sleep(0.25)

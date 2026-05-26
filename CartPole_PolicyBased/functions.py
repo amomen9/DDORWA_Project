@@ -1,12 +1,8 @@
 import os
-import time
 import time as _time
-from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime
 from multiprocessing import Manager
 
-import matplotlib.pyplot as plt
 import matplotlib.pyplot as visplt
 import numpy as np
 import torch
@@ -16,14 +12,13 @@ import Environment as environ
 from A2C import A2C_Agent, run_a2c
 from Library.Helper_math import smooth
 from Library.Helper_progress_bar import _create_step_progress_bar
-from Library.Library_plotting import LearningCurvePlot
 
 
 # Begin Class CartPoleAgentPlot ##############################################################
 class CartPoleAgentPlot:
     """Class for plotting CartPole agent behavior during training."""
 
-    def __init__(self, env, title=None, curve_plot=False, animation_plot=False):
+    def __init__(self, env, title=None, curve_plot=False):
         self.env = env
         if curve_plot:
             self.fig, self.ax = visplt.subplots()

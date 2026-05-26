@@ -9,7 +9,6 @@ By Thomas Moerland
 
 import numpy as np
 import torch
-import torch.nn as nn
 import CartPole_PolicyBased.Environment as Environment
 from Library.Library_networks import Policy_NN, Value_NN
 
@@ -71,7 +70,7 @@ class BaseAgent:
         return self.critic(state).squeeze()
 
     ### Every method must implement its own update() method ###
-    def update(self, **kwargs):
+    def update(self):
         raise NotImplementedError('Subclasses must implement their specific update method')
 
     def compute_discounted_returns(self, rewards):

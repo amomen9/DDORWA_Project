@@ -8,7 +8,6 @@ Policy_NN         - Actor / policy network (MLP).
 trained_nn_policy - Greedy action selector from a trained actor.
 """
 import numpy as np
-import torch
 import torch.nn as nn
 
 
@@ -55,11 +54,3 @@ class Policy_NN(nn.Module):
     def forward(self, state):
         return self.net(state)
 ####################################################################
-
-
-def trained_nn_policy(model, obs):
-    """Select the greedy TSP action from a trained policy network."""
-    with torch.no_grad():
-        state = torch.as_tensor(obs, dtype=torch.float32)
-        logits = model(state)
-    return int(torch.argmax(logits).item())

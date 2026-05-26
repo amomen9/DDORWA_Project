@@ -1,12 +1,7 @@
 import math
-import os
-import time
 
 import numpy as np
-import torch
 from tqdm import tqdm
-
-from TSP_A2C_Agent import TSP_A2C_Agent
 
 
 def run_TSP_a2c(agent, env, n_timesteps=200000, eval_interval=250,

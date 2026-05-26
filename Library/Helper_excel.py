@@ -27,12 +27,11 @@ Sheet-style helpers           - _load_template_sheet, _copy_style,
 Benchmark loader              - _load_benchmark_curve.
 """
 import os
-import shutil
 import ast
 import glob
 from copy import copy
 from functools import lru_cache
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -182,25 +181,6 @@ def _filter_config_for_comparison(config: dict[str, Any] | None, excluded_keys: 
 def _parse_sheet_value(val):
     """Parse a value read from an Excel HP column into a stable string."""
     return _sheet_hp_text(val)
-
-
-def _hp_value_matches(cfg_key, cfg_val, sheet_val):
-    """Check whether a sheet's HP value is compatible with the config value."""
-    sheet_text = _sheet_hp_text(sheet_val)
-    return sheet_text in _sheet_hp_text_candidates(cfg_val)
-
-
-def _values_equal(a, b):
-    """Compare two scalar values with float tolerance."""
-    try:
-        fa, fb = float(a), float(b)
-        return abs(fa - fb) < 1e-7
-    except (TypeError, ValueError):
-        pass
-    # Handle booleans explicitly
-    if isinstance(a, (bool, np.bool_)) or isinstance(b, (bool, np.bool_)):
-        return bool(a) == bool(b)
-    return str(a) == str(b)
 
 
 def _normalize_for_signature(value: Any) -> Any:
@@ -357,33 +337,6 @@ def _verify_project_config(
 
 
 # ── Workbook I/O for results sheets ───────────────────────────────────────────
-
-def _empty_data_sheets_dir(dir_path):
-    if os.path.isdir(dir_path):
-        shutil.rmtree(dir_path)
-    os.makedirs(dir_path, exist_ok=True)
-
-
-def _save_results_to_excel(dir_path, base_filename, setting_jobs, setting_results):
-    filepath = os.path.join(dir_path, f"{base_filename}.xlsx")
-    with pd.ExcelWriter(filepath, engine='openpyxl') as writer:
-        for idx, (job, result) in enumerate(zip(setting_jobs, setting_results)):
-            learning_curve, learning_curve_std, timesteps = result
-            sheet_name = f"Setting_{idx + 1:03d}"
-            data = {
-                "timestep": timesteps,
-                "learning_curve_mean": learning_curve,
-                "learning_curve_std": learning_curve_std,
-            }
-            hp = job["hyperparams"]
-            for key, value in hp.items():
-                data[key] = value
-            data["curve_label"] = job["curve_label"]
-            df = pd.DataFrame(data)
-            df.to_excel(writer, sheet_name=sheet_name, index=False)
-            _autosize_excel_columns(writer.sheets[sheet_name], df)
-    print(f"Saved {len(setting_results)} settings to {filepath}")
-
 
 def _load_results_from_excel(
     filepath,
@@ -600,7 +553,7 @@ def _copy_style(source_cell, target_cell) -> None:
         target_cell.number_format = source_cell.number_format
 
 
-def _apply_excel_sheet_shell(worksheet, sheet_title: str, n_columns: int) -> None:
+def _apply_excel_sheet_shell(worksheet) -> None:
     """Apply sheet-level settings that match the sample workbook."""
     worksheet.sheet_view.zoomScale = SHEET_ZOOM_SCALE
     worksheet.sheet_format.defaultRowHeight = DEFAULT_ROW_HEIGHT
@@ -625,7 +578,7 @@ def _format_excel(
     template_sheet = _load_template_sheet()
     n_columns = max(1, len(headers))
 
-    _apply_excel_sheet_shell(worksheet, algo_name, n_columns)
+    _apply_excel_sheet_shell(worksheet)
 
     title_text = f"{str(algo_name).upper()}: " + ", ".join(
         f"{key}={_value_to_text(value)}" for key, value in hyperparams.items()
@@ -896,6 +849,8 @@ def load_algorithm_workbook(
 
     aligned_entries: list[dict[str, Any] | None] = [None] * len(setting_jobs)
     for entry in parsed_entries:
+        if entry is None:
+            continue
         signature = _sheet_signature(entry["hyperparams"])
         job_index = job_map.get(signature)
         if job_index is not None and aligned_entries[job_index] is None:
@@ -969,7 +924,8 @@ def save_algorithm_workbook(
 
         raw_returns = None
         if isinstance(result, tuple) and len(result) == 4:
-            learning_curve, learning_curve_std, timesteps, raw_returns = result
+            result_4 = cast(tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], result)
+            learning_curve, learning_curve_std, timesteps, raw_returns = result_4
         else:
             learning_curve, learning_curve_std, timesteps = result
 
