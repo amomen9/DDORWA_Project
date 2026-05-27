@@ -28,32 +28,25 @@ def _fmt(v):
 
 
 def _fmt_legend(v: Any) -> str:
-    """Format numbers for legend display with a controlled scientific-notation rule.
+    """Format numbers for legend display.
 
-    Use scientific notation when abs(v) < 1e-3 or abs(v) >= 1e3.
-    Otherwise use a compact fixed-decimal format (no scientific notation).
+    - Use scientific notation for very small/large numbers.
+    - Remove unnecessary trailing zeros.
+    - Keep at most 2 digits after the decimal point.
     """
     if isinstance(v, (float, np.floating)):
         x = float(v)
-        ax = abs(x)
-        # Threshold rule
-        if ax < 1e-3 or ax >= 1e3:
-            sig = 3
-            # 'e' precision is digits after decimal; (sig-1) => sig significant digits
-            return f"{x:.{sig - 1}e}"
-
-        # Fixed (non-scientific) formatting with ~3 significant digits.
-        # decimals = sig - 1 - floor(log10(|x|))
         if x == 0.0:
             return "0"
-        import math
 
-        exponent = int(math.floor(math.log10(ax)))
-        decimals = max(0, 3 - 1 - exponent)
-        text = f"{x:.{decimals}f}"
-        # Trim trailing zeros and possibly the decimal point.
-        if "." in text:
-            text = text.rstrip("0").rstrip(".")
+        ax = abs(x)
+        if ax < 1e-3 or ax >= 1e3:
+            mantissa, exponent = f"{x:.2e}".split("e")
+            mantissa = mantissa.rstrip("0").rstrip(".")
+            exponent = str(int(exponent))
+            return f"{mantissa}e{exponent}"
+
+        text = f"{x:.2f}".rstrip("0").rstrip(".")
         return text
 
     return str(v)

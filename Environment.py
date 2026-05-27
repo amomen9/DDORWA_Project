@@ -81,6 +81,12 @@ class StochasticTSPEnvironment:
         self.effective_noise_matrix = None
         self.seed = seed
 
+        # Depot cycles across resets / reseeds.
+        # current_depot_city = depot used for the active episode
+        # depot_city = next depot to use on the next reset
+        self.depot_city = 0
+        self.current_depot_city = 0
+
         # Resolve duration_matrix: use the one provided, or generate one
         # randomly when only 'n_cities' was given.
         if duration_matrix is None:
@@ -131,7 +137,20 @@ class StochasticTSPEnvironment:
         # Many call sites expect stochastic_duration_matrix to be ready.
         # If noise was not initialized, sample it once here.
         if self.stochastic_duration_matrix is None:
-            self.reseed_noise(self.seed)
+            self.reseed_noise(self.seed, advance_depot=False)
+
+        # Initialize a valid default episode state so the environment can be
+        # inspected immediately after construction without requiring reset().
+        self.current_location = self.current_depot_city
+        self.current_subset = frozenset()
+        self.current_state = 0
+        self.current_visited_cities = {self.current_depot_city}
+        self.current_cost = 0.0
+        self.current_step_count = 0
+        self.done = False
+        self.terminated = False
+        self.truncated = False
+        self.obs = self._build_observation()
 
     # for backward compatibility with old call sites that passed the duration matrix as the first positional argument
     @classmethod
@@ -162,7 +181,11 @@ class StochasticTSPEnvironment:
         return int(np.ravel_multi_index(location, dp_table.shape))
 
     def _subset_list_for_city(self, current_city):
-        other_cities = [city for city in range(1, self.n) if city != current_city]
+        other_cities = [
+            city
+            for city in range(self.n)
+            if city != current_city and city != self.current_depot_city
+        ]
         subsets: list[tuple[int, ...]] = [tuple()]
         for size in range(1, len(other_cities) + 1):
             subsets.extend([tuple(combo) for combo in itertools.combinations(other_cities, size)])
@@ -171,11 +194,21 @@ class StochasticTSPEnvironment:
     def construct_state_table(self):
         self.DP_Table = np.empty((2 ** (self.n - 2), self.n - 1), dtype=object)
         self.subset_row_by_city = {}
-        for current_city in range(1, self.n):
+        for current_city in range(self.n):
+            if current_city == self.current_depot_city:
+                continue
             subsets = self._subset_list_for_city(current_city)
+            if len(subsets) != 2 ** (self.n - 2):
+                # Keep the old table shape contract; only the non-depot cities matter.
+                pass
             self.subset_row_by_city[current_city] = {subset: row for row, subset in enumerate(subsets)}
             for row, subset in enumerate(subsets):
-                self.DP_Table[row, current_city - 1] = (subset, current_city)
+                if current_city < self.current_depot_city:
+                    col = current_city
+                else:
+                    col = current_city - 1
+                if 0 <= col < self.n - 1:
+                    self.DP_Table[row, col] = (subset, current_city)
 
     # ------------------------------------------------------------------
     # Core: build the matrix triple (duration / stochastic / expected)
@@ -185,8 +218,8 @@ class StochasticTSPEnvironment:
         """Resolve all matrices on the env per the formulas in the class docstring."""
         self.n_states = (self.n - 1) * (2 ** (self.n - 2))
         self.n_actions = self.n - 1
-        self.start_location = 0
-        self.goal_location = 0
+        self.start_location = self.current_depot_city
+        self.goal_location = self.current_depot_city
         self.reward_per_step = 0.0
 
         # Inclusion matrix from uncertain_routes (default = all 1.0).
@@ -236,14 +269,30 @@ class StochasticTSPEnvironment:
                 self.construct_state_table()
 
         if self.initialize_noise:
-            self.reseed_noise(self.seed)
+            self.reseed_noise(self.seed, advance_depot=False)
 
     # ------------------------------------------------------------------
-    # Reseed Noise Matrix
+    # Depot cycle / reseed helpers
     # ------------------------------------------------------------------
-    def reseed_noise(self, new_seed=None):
+    def _advance_depot_city(self):
+        """Advance the depot city cyclically through the available city indices."""
+        self.depot_city = (self.depot_city + 1) % self.n
+        return self.depot_city
+
+    def _available_cities(self):
+        """Return all non-depot cities for the active episode."""
+        return [city for city in range(self.n) if city != self.current_depot_city]
+
+    def _action_to_city(self, action):
+        """Map a 0-based action to the corresponding non-depot city."""
+        available_cities = self._available_cities()
+        return available_cities[action]
+
+    def reseed_noise(self, new_seed=None, advance_depot=True):
         """|Immutable| Resample the noise matrix with a new seed, keeping the same potential uncertainty."""
         self.seed = new_seed
+        if advance_depot:
+            self._advance_depot_city()
         potential_uncertainty_matrix = self.potential_uncertainty_matrix
         if potential_uncertainty_matrix is None:
             raise ValueError("potential_uncertainty_matrix must be initialized before reseeding noise.")
@@ -277,17 +326,19 @@ class StochasticTSPEnvironment:
         )
 
     def reset(self):
-        """Set the agent back to the start city 1 (depot) and return the initial state."""
-        self.current_location = 0
+        """Set the agent back to the current depot city and return the initial state."""
+        self.current_depot_city = self.depot_city
+        self.current_location = self.current_depot_city
         self.current_subset = frozenset()
         self.current_state = 0
-        self.current_visited_cities = {0}
+        self.current_visited_cities = {self.current_depot_city}
         self.current_cost = 0.0
         self.current_step_count = 0
         self.done = False
         self.terminated = False
         self.truncated = False
         self.obs = self._build_observation()
+        self._advance_depot_city()
         return self.obs, {}
 
     def step(self, action):
@@ -304,16 +355,33 @@ class StochasticTSPEnvironment:
             return self.obs, 0.0, self.terminated, self.truncated, {}
 
         action = int(action)
-        next_city = action + 1
 
         stochastic_duration_matrix = self.stochastic_duration_matrix
         if stochastic_duration_matrix is None:
             raise ValueError("stochastic_duration_matrix has not been initialized.")
 
+        invalid_action = action < 0 or action >= self.n - 1
+        if invalid_action:
+            reward = -1e9
+            self.current_step_count += 1
+            self.done = True
+            self.terminated = True
+            self.truncated = True
+            self.obs = self._build_observation()
+            info = {
+                "current_location": self.current_location,
+                "current_state": self.current_state,
+                "visited_cities": sorted(self.current_visited_cities),
+                "invalid_action": True,
+            }
+            return self.obs, reward, self.terminated, self.truncated, info
+
+        next_city = self._action_to_city(action)
+
         invalid_action = (
-            next_city <= 0
+            next_city in self.current_visited_cities
+            or next_city < 0
             or next_city >= self.n
-            or next_city in self.current_visited_cities
         )
 
         if invalid_action:
@@ -336,7 +404,7 @@ class StochasticTSPEnvironment:
         self.current_location = next_city
         self.current_visited_cities.add(next_city)
         self.current_subset = frozenset(
-            city for city in self.current_visited_cities if city not in {0, self.current_location}
+            city for city in self.current_visited_cities if city not in {self.current_depot_city, self.current_location}
         )
 
         self.current_step_count += 1
@@ -344,11 +412,11 @@ class StochasticTSPEnvironment:
         self.truncated = False
 
         if len(self.current_visited_cities) == self.n:
-            reward -= float(stochastic_duration_matrix[self.current_location][0])
-            self.current_cost += float(stochastic_duration_matrix[self.current_location][0])
-            self.current_location = 0
-            self.current_visited_cities.add(0)
-            self.current_subset = frozenset(city for city in self.current_visited_cities if city != 0)
+            reward -= float(stochastic_duration_matrix[self.current_location][self.current_depot_city])
+            self.current_cost += float(stochastic_duration_matrix[self.current_location][self.current_depot_city])
+            self.current_location = self.current_depot_city
+            self.current_visited_cities.add(self.current_depot_city)
+            self.current_subset = frozenset(city for city in self.current_visited_cities if city != self.current_depot_city)
             self.done = True
             self.terminated = True
             self.truncated = False
@@ -361,7 +429,9 @@ class StochasticTSPEnvironment:
             next_subset = tuple(sorted(self.current_subset))
             row_map = self.subset_row_by_city[self.current_location]
             next_row = row_map[next_subset]
-            next_col = self.current_location - 1
+            next_col = self.current_location - 1 if self.current_location > self.current_depot_city else self.current_location
+            if next_col >= self.n - 1:
+                next_col = self.n - 2
             self.current_state = self._location_to_state((next_row, next_col))
         else:
             self.current_state = 0
@@ -436,12 +506,13 @@ class StochasticTSPEnvironment:
 
     def validate_tour(self, tour):
         """Check Hamiltonian-tour validity (Ref: slide 15 TSP constraints intuition)."""
+        depot = getattr(self, "current_depot_city", self.depot_city)
         if len(tour) != self.n + 1:
             return False
-        if tour[0] != 0 or tour[-1] != 0:
+        if tour[0] != depot or tour[-1] != depot:
             return False
         visited = set(tour[1:-1])
-        return len(visited) == self.n - 1 and visited == set(range(1, self.n))
+        return len(visited) == self.n - 1 and visited == (set(range(self.n)) - {depot})
 
     def tour_cost(self, tour):
         """Total cost of a tour on the stochastic matrix the agent traverses."""

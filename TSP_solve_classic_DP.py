@@ -550,13 +550,9 @@ def run_single_DP_experiment(
             )
         )
         print()
-        print("global_worst_duration_matrix:\n")
-        global_worst_matrix = (
-            np.asarray(env.duration_matrix, dtype=float)
-            + np.asarray(env.potential_uncertainty_matrix, dtype=float)
-            * np.asarray(env.uncertainty_inclusion_matrix, dtype=float)
-        )
-        print(global_worst_matrix)
+        print("worst_duration_matrix:\n")
+        worst_matrix_preview = np.asarray(env.duration_matrix, dtype=float)
+        print(worst_matrix_preview)
         print()
 
         #--------------------- Best case on duration_matrix
@@ -612,15 +608,17 @@ def run_single_DP_experiment(
                 f"Cost mismatch: tour_cost={recomputed}, expected={expected_cost}"
             )
 
-        #--------------------- Worst case on stochastic_duration_matrix
-        worst_matrix = env.stochastic_duration_matrix
+        #--------------------- Worst case on duration_matrix (maximize cost)
+        worst_matrix = env.duration_matrix
         assert worst_matrix is not None
 
-        worst_agent = TSP_DP_Agent(env, scenario_choice="noise")
+        worst_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
 
         start = time.perf_counter()
         worst_cost, worst_tours = worst_agent.solve(
-            method=method, max_optimal_tours=max_optimal_tours
+            method=method,
+            max_optimal_tours=max_optimal_tours,
+            objective="max",
         )
         worst_elapsed = time.perf_counter() - start
 
@@ -668,7 +666,7 @@ def run_single_DP_experiment(
                 "dp_table_var": np.zeros_like(expected_dp_table_snapshot) if expected_dp_table_snapshot is not None else np.array([]),
                 "repetitions": [{"seed": effective_seed}],
             },
-            "global_worst": {
+            "worst": {
                 "cost": worst_cost,
                 "tours": worst_tours,
                 "elapsed": worst_elapsed,

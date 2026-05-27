@@ -49,7 +49,8 @@ def _run_pending_parallel(
                 step_counters[(sp, r)] = mgr.Value("i", 0)
 
         available_workers = max(1, (os.cpu_count() or 1) - 2)
-        max_workers = min(total_tasks, available_workers)
+        worker_cap = max(1, int(os.environ.get("TSP_MAX_PARALLEL_WORKERS", 4)))
+        max_workers = min(total_tasks, available_workers, worker_cap)
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
             futures = {}
             for sp, (_, job) in enumerate(pending_settings):
@@ -85,6 +86,7 @@ def _run_pending_parallel(
                         entropy_coef=float(kw.get("entropy_coef", 0.01)),
                         value_coef=float(kw.get("value_coef", 0.5)),
                         full_episode_updates=bool(kw.get("full_episode_updates", True)),
+                        checkpoint_suffix=f"S{sp + 1}",
                     )
                     futures[future] = (sp, r)
 

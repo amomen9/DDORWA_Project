@@ -208,7 +208,9 @@ def run_selected_experiments(
     worst_cost = gc.get("TSP_Worst_Cost", None)
     summary_text = None
     if best_cost is not None and worst_cost is not None:
-        summary_text = f"Best: {float(best_cost):.2f} - Worst: {float(worst_cost):.2f}"
+        from .Helper_legend import _fmt_legend
+
+        summary_text = f"Best: {_fmt_legend(best_cost)} - Worst: {_fmt_legend(worst_cost)}"
 
     plot_configs = []
     for window in plot_smoothing_windows:
@@ -523,10 +525,10 @@ def run_selected_experiments(
             margin = y_range_data / max(plot_trim_margin, 1e-12)
 
             expected_legend_entries = len(all_setting_jobs) + len(extra_curves) + 2
-            legend_headroom = expected_legend_entries * (most_value - least_value) / 6
+            legend_headroom = expected_legend_entries * (most_value - least_value) / 4
             if extra_curves:
                 total_entries = len(all_setting_jobs) + len(extra_curves) + 2
-                legend_headroom = total_entries * (most_value - least_value) / 6
+                legend_headroom = total_entries * (most_value - least_value) / 4
 
             y_lower = least_value - margin
             y_upper_trimmed = most_value + margin
@@ -639,8 +641,18 @@ def _run_single_repetition(
     entropy_coef=0.01,
     value_coef=0.5,
     full_episode_updates=True,
+    checkpoint_suffix=None,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor)."""
+
+    try:
+        torch.set_num_threads(1)
+    except Exception:
+        pass
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
 
     torch.manual_seed(run_seed)
 
@@ -745,6 +757,7 @@ def _run_single_repetition(
     if _algo_ckpt_dir is not None:
         ckpt_dir = os.path.join("Checkpoints", "TSP", _algo_ckpt_dir)
         os.makedirs(ckpt_dir, exist_ok=True)
+        suffix = f"_{checkpoint_suffix}" if checkpoint_suffix else ""
         torch.save(
             {
                 "state_dict": agent.actor.state_dict(),
@@ -752,8 +765,9 @@ def _run_single_repetition(
                 "n_actions": int(getattr(agent, "n_actions", env.n_actions)),
                 "run_seed": int(run_seed),
                 "rep_index": int(rep_index),
+                "checkpoint_suffix": checkpoint_suffix,
             },
-            os.path.join(ckpt_dir, f"actor_rep{rep_index}.pt"),
+            os.path.join(ckpt_dir, f"actor_rep{rep_index}{suffix}.pt"),
         )
 
     return rep_returns, rep_timesteps

@@ -43,7 +43,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
                     "Environment must expose stochastic_duration_matrix for the noise DP solver."
                 )
     
-    def solve(self, method="bottom_up", max_optimal_tours=1000):
+    def solve(self, method="bottom_up", max_optimal_tours=1000, objective="min"):
         """Solve the TSP instance.
 
         Parameters
@@ -53,15 +53,20 @@ class TSP_DP_Agent(TSP_Base_Agent):
             "top_down" (Section 5.4, Ref: slides 19-21).
         max_optimal_tours : int
             Maximum number of optimal tours to enumerate.
+        objective : str
+            "min" to minimize tour cost, "max" to maximize tour cost.
 
         Returns
         -------
         (optimal_cost, list_of_tours)
         """
+        if objective not in {"min", "max"}:
+            raise ValueError(f"Unknown objective: {objective}. Expected 'min' or 'max'.")
+        maximize = objective == "max"
         if method == "bottom_up":
-            return self._solve_bottom_up(max_optimal_tours)
+            return self._solve_bottom_up(max_optimal_tours, maximize=maximize)
         elif method == "top_down":
-            return self._solve_top_down(max_optimal_tours)
+            return self._solve_top_down(max_optimal_tours, maximize=maximize)
         else:
             raise ValueError(f"Unknown method: {method}")
 
@@ -69,7 +74,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
     # Bottom-up DP  (Section 5.3, Ref: slides 16-17)
     # ------------------------------------------------------------------
 
-    def _solve_bottom_up(self, max_optimal_tours=1000):
+    def _solve_bottom_up(self, max_optimal_tours=1000, maximize=False):
         """
         Bottom-up (iterative) Held-Karp algorithm.
 
@@ -77,7 +82,8 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         State  : (S, l)  where  S ⊆ {1,…,n-1},  l ∈ S
         Meaning: minimum-cost path from city 0 visiting every city in S,
-                 ending at city l.
+                 ending at city l. When ``maximize`` is True, the same state
+                 stores the maximum-cost path instead.
 
         Base case   : C({l}, l) = dist[0][l]
         Recurrence  : C(S, l)  = min_{m ∈ S\\{l}} { C(S\\{l}, m) + dist[m][l] }
@@ -85,7 +91,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
         """
         n = self.n
         dist = self.duration_matrix
-        INF = float("inf")
+        INF = float("-inf") if maximize else float("inf")
 
         # Handle trivial cases
         if n <= 1:
@@ -117,7 +123,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
                         if not (S_no_l // 2**m) % 2:
                             continue
                         val = dp[S_no_l][m] + dist[m][l]
-                        if val < best:
+                        if (val > best) if maximize else (val < best):
                             best = val
                     dp[S][l] = best
 
@@ -126,7 +132,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
         best_cost = INF
         for l in range(1, n):
             val = dp[full][l] + dist[l][0]
-            if val < best_cost:
+            if (val > best_cost) if maximize else (val < best_cost):
                 best_cost = val
 
         self.optimal_cost = best_cost
@@ -140,7 +146,13 @@ class TSP_DP_Agent(TSP_Base_Agent):
         # Reconstruct all optimal tours via backtracking
         self.optimal_tours = []
         for last in last_cities:
-            for path in self._backtrack_bu(dp, full, last, max_optimal_tours - len(self.optimal_tours)):
+            for path in self._backtrack_bu(
+                dp,
+                full,
+                last,
+                max_optimal_tours - len(self.optimal_tours),
+                maximize=maximize,
+            ):
                 self.optimal_tours.append([0] + path + [0])
                 if len(self.optimal_tours) >= max_optimal_tours:
                     break
@@ -149,7 +161,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         return self.optimal_cost, self.optimal_tours
 
-    def _backtrack_bu(self, dp, S, l, remaining):
+    def _backtrack_bu(self, dp, S, l, remaining, maximize=False):
         """Backtrack through the bottom-up DP table to recover optimal paths."""
         if remaining <= 0:
             return []
@@ -162,8 +174,9 @@ class TSP_DP_Agent(TSP_Base_Agent):
         for m in range(1, self.n):
             if not (S_no_l // 2**m) % 2:
                 continue
-            if abs(dp[S_no_l][m] + self.duration_matrix[m][l] - target) < _EPS:
-                for sub in self._backtrack_bu(dp, S_no_l, m, remaining - len(paths)):
+            candidate = dp[S_no_l][m] + self.duration_matrix[m][l]
+            if abs(candidate - target) < _EPS:
+                for sub in self._backtrack_bu(dp, S_no_l, m, remaining - len(paths), maximize=maximize):
                     paths.append(sub + [l])
                     if len(paths) >= remaining:
                         return paths
@@ -173,7 +186,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
     # Top-down DP  (Section 5.4, Ref: slides 19-21)
     # ------------------------------------------------------------------
 
-    def _solve_top_down(self, max_optimal_tours=1000):
+    def _solve_top_down(self, max_optimal_tours=1000, maximize=False):
         """
         Top-down (recursive + memoization) Held-Karp algorithm.
 
@@ -182,7 +195,8 @@ class TSP_DP_Agent(TSP_Base_Agent):
         State  : (i, S)  where i = current city,
                  S ⊆ {1,…,n-1}\\{i} = cities still to visit
         Meaning: minimum cost to start from city i, visit all cities in S,
-                 then return to city 0.
+                 then return to city 0. When ``maximize`` is True, the same
+                 state stores the maximum-cost path instead.
 
         Base case   : C(i, ∅) = dist[i][0]
         Recurrence  : C(i, S)  = min_{j ∈ S} { dist[i][j] + C(j, S\\{j}) }
@@ -211,13 +225,13 @@ class TSP_DP_Agent(TSP_Base_Agent):
             if key in memo:
                 return memo[key]
 
-            best = float("inf")
+            best = float("-inf") if maximize else float("inf")
             best_js = []
             for j in range(1, n):
                 if not (S // 2**j) % 2:
                     continue
                 val = dist[i][j] + dp(j, S - 2**j)
-                if val < best - _EPS:
+                if (val > best + _EPS) if maximize else (val < best - _EPS):
                     best = val
                     best_js = [j]
                 elif abs(val - best) < _EPS:

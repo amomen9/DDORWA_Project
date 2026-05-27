@@ -32,24 +32,8 @@ if _reconfigure is not None:
 
 
 
-def Test_TSP():
+def Test_TSP(input=None):
     """A2C / SAC / PPO training on some TSP matrices from ``Test_TSP``."""
-    d_lecture = [
-        [0, 10, 12, 19, 8],
-        [10, 0, 5, 7, 11],
-        [12, 5, 0, 9, 7],
-        [19, 7, 9, 0, 3],
-        [8, 11, 7, 3, 0],
-    ]
-    unc_mat5 = [
-        [0, 2.0, 4.6, 9.0, 2.7],
-        [3.1, 0, 6.0, 1.3, 6.0],
-        [2.5, 4.8, 0, 3.2, 1.9],
-        [9.0, 6.4, 2.1, 0, 4.3],
-        [5.1, 3.0, 1.8, 8.4, 0],
-    ]
-
-    # print_uncertainty_comparison("Assignment Example (4 cities)", result)
     n_cities = 20
     env = TSPEnvironment(
         n_cities=n_cities,
@@ -89,12 +73,12 @@ def Test_TSP():
     dp_env = copy.deepcopy(env)
     env = None
 
-    best_cost = None if result is None else result["average"]["cost"]
-    worst_cost = None if result is None else result["global_worst"]["cost"]
+    best_cost = None if result is None else result["deterministic"]["cost"]
+    worst_cost = None if result is None else result["worst"]["cost"]
 
     global_config = {
         "MIN_UNUSED_CPU_CORES": 4,
-        "n_repetitions": 10,
+        "n_repetitions": 8,
         "k_order_aggregation_methods": {
             "enabled": [True],
             "inclusion_or_exclusion_mode": ["inclusion"],
@@ -110,7 +94,7 @@ def Test_TSP():
                 "ordering_timesteps": [r"$t_{\mathrm{ord}}$: ", False],
                 "mean": [r"mean", False],
                 "k_order_max": [r"$k_{\max}$: ", True],
-                "k_order_min": [r"$k_{\min}$: ", True],
+                "k_order_min": [r"$k_{\min}$: ", False],
                 "k_order_median": [r"$k_{\mathrm{med}}$: ", True],
                 "k_order_cluster": [r"clt: ", True],
             },
@@ -184,10 +168,10 @@ def Test_TSP():
             "critic_hidden_nn": [r"C-NN", False],
             "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
             "TN_step": [r"TN:", False],
-            "alpha": [r"$\alpha_{ent}$:", True],
-            "alpha_lr": [r"$\alpha_{ent}$-lr:", True],
+            "alpha": [r"$\alpha_{ent}$:", False],
+            "alpha_lr": [r"$\alpha_{ent}$-lr:", False],
             "auto_tune_alpha": [r"At-$\alpha$:", False],
-            "target_entropy_ratio": [r"$H$$r$:", True],
+            "target_entropy_ratio": [r"$H$$r$:", False],
             "tau": [r"$\tau$:", False],
         },
     }
@@ -205,15 +189,15 @@ def Test_TSP():
         "entropy_coef": [0.01],
         "value_coef": [0.5],
         "legend_parameters": {
-            "gamma": [r"$\gamma$:", False],
+            "gamma": [r"$\gamma$:", True],
             "actor_lr": [r"A-$\alpha$:", True],
             "critic_lr": [r"C-$\beta$:", False],
             "actor_hidden_nn": [r"A-NN:", True],
             "critic_hidden_nn": [r"C-NN", False],
             "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
             "gae_lambda": [r"$\lambda_{GAE}$:", True],
-            "clip_epsilon": [r"$\eps$:", True],
-            "n_epochs": [r"epc:", True],
+            "clip_epsilon": [r"$\epsilon$:", False],
+            "n_epochs": [r"epc:", False],
             "entropy_coef": [r"ent:", False],
             "value_coef": [r"val:", False],
         },
@@ -306,4 +290,25 @@ def Test_TSP():
 
 
 if __name__ == "__main__":
-    Test_TSP()
+    input = {
+        "duration_matrix": [
+            [0, 10, 12, 19, 8],
+            [10, 0, 5, 7, 11],
+            [12, 5, 0, 9, 7],
+            [19, 7, 9, 0, 3],
+            [8, 11, 7, 3, 0],
+        ],
+        "potential_uncertainty_matrix": [
+            [0, 2.0, 4.6, 9.0, 2.7],
+            [3.1, 0, 6.0, 1.3, 6.0],
+            [2.5, 4.8, 0, 3.2, 1.9],
+            [9.0, 6.4, 2.1, 0, 4.3],
+            [5.1, 3.0, 1.8, 8.4, 0],
+        ],
+        "uncertain_routes": [(1, 2), (1, 3), (1, 4)],        
+        "uncertainty_symmetric": True,
+    }
+    # print_uncertainty_comparison("Assignment Example (4 cities)", result)
+    
+    Test_TSP()  # give input of matrices and config above to the function to solve the problem with this input, 
+                # or leave it empty to use randomly generated data in Test_TSP()
