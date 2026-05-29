@@ -20,6 +20,7 @@ import torch
 from env import StochasticTSPEnv
 from RL_policy_based import AgentConfig
 from RL_trainer import TrainConfig, train_agent
+from RL_pointer_network import PointerNetAgent, PointerNetConfig
 from heuristic import HeuristicAgent
 from instances import TSPInstance, generate_random_instance, load_instances, resolve_instance_ids, list_instance_text
 from exact_safety import ExactLimits, run_exact_with_guard, format_bytes
@@ -48,6 +49,9 @@ class Config:
     exact_memory_frac: float = 0.70
 
     methods: tuple[str, ...] = ("A2C",)
+    use_pointer_net: bool = False
+    pointer_embed_dim: int = 64
+    pointer_n_glimpses: int = 1
     timesteps: int = 200000
     save_models: bool = True
     actor_lr: float = 1e-3
@@ -112,9 +116,9 @@ def print_matrices(inst: TSPInstance) -> None:
     print("distance_matrix =")
     print(np.array2string(inst.distance_matrix, precision=1, suppress_small=True))
     print("max_delay_matrix =")
-    print(np.array2string(inst.max_delay_matrix, precision=1, suppress_small=True))
+    print(np.array2string(np.asarray(inst.max_delay_matrix), precision=1, suppress_small=True))
     print("delay_mask =")
-    print(np.array2string(inst.delay_mask, precision=0, suppress_small=True))
+    print(np.array2string(np.asarray(inst.delay_mask), precision=0, suppress_small=True))
     print(f"uncertain_routes = {inst.uncertain_routes}")
 
 
@@ -122,8 +126,35 @@ def safe_value_iteration(inst: TSPInstance, cfg: Config) -> dict:
     return run_exact_with_guard("VI", inst.n, (inst.env_kwargs(cfg.delay_distribution), cfg.seed), exact_limits(cfg))
 
 
-def safe_classic_dp(inst: TSPInstance, cfg: Config) -> dict:
-    return run_exact_with_guard("DP", inst.n, (inst.distance_matrix,), exact_limits(cfg))
+def safe_classic_dp(inst: TSPInstance, cfg: Config, depot_city: int) -> dict:
+    return run_exact_with_guard("DP", inst.n, (inst.distance_matrix, depot_city), exact_limits(cfg))
+
+
+def train_pointer_net_for_instance(inst: TSPInstance, cfg: Config):
+    train_seed = cfg.seed + 2_000 + inst.n
+    env = make_env(inst, train_seed, cfg)
+    agent_cfg = PointerNetConfig(
+        embed_dim=cfg.pointer_embed_dim,
+        n_glimpses=cfg.pointer_n_glimpses,
+        actor_lr=cfg.actor_lr,
+        critic_lr=cfg.critic_lr,
+        gamma=cfg.gamma,
+        entropy_coef=cfg.entropy_coef,
+        n_step=cfg.n_step,
+    )
+    agent = PointerNetAgent(env, agent_cfg)
+    np.random.seed(train_seed); torch.manual_seed(train_seed)
+    steps, ep = 0, 0
+    while steps < cfg.timesteps:
+        traj = agent.run_episode(seed=train_seed + ep)
+        agent.update(traj)
+        steps += len(traj["rewards"])
+        ep += 1
+    model_path = os.path.join(cfg.output_dir, f"{inst.id}_PointerNet.pt") if cfg.save_models else None
+    if model_path:
+        os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+        agent.save(model_path)
+    return agent, model_path
 
 
 def train_rl_for_instance(inst: TSPInstance, cfg: Config, method: str):
@@ -209,7 +240,8 @@ def run_all(cfg: Config):
         if cfg.print_random_matrices:
             print_matrices(inst)
     mem_text = f"{cfg.exact_memory_gb:g} GB" if cfg.exact_memory_gb else f"{cfg.exact_memory_frac:g} of available RAM"
-    print(f"\nRL methods={list(cfg.methods)}, train steps={cfg.timesteps}, parallel envs={cfg.n_envs}, minibatch={cfg.minibatch_size}, eval runs={cfg.runs}, base seed={cfg.seed}")
+    ptr_str = f", PointerNet(embed={cfg.pointer_embed_dim}, glimpses={cfg.pointer_n_glimpses})" if cfg.use_pointer_net else ""
+    print(f"\nRL methods={list(cfg.methods)}{ptr_str}, train steps={cfg.timesteps}, parallel envs={cfg.n_envs}, minibatch={cfg.minibatch_size}, eval runs={cfg.runs}, base seed={cfg.seed}")
     print(f"Exact-method guard: timeout={cfg.exact_time_min:g} minute(s), memory budget={mem_text}")
 
     records: list[dict] = []
@@ -218,8 +250,9 @@ def run_all(cfg: Config):
 
     for inst in selected:
         print(f"\n--- {inst.name} (n={inst.n}) ---")
+        planning_env = make_env(inst, cfg.seed, cfg)
         vi = safe_value_iteration(inst, cfg)
-        dp = safe_classic_dp(inst, cfg)
+        dp = safe_classic_dp(inst, cfg, planning_env.depot_city)
 
         rl_agents = {}
         for method in cfg.methods:
@@ -229,6 +262,14 @@ def run_all(cfg: Config):
                 print(f"  trained {method}" + (f"; model saved to {model_path}" if model_path else ""))
             except Exception as exc:
                 statuses.append(f"{inst.name} / {method}: failed: {type(exc).__name__}: {exc}")
+
+        ptr_agent = None
+        if cfg.use_pointer_net:
+            try:
+                ptr_agent, ptr_path = train_pointer_net_for_instance(inst, cfg)
+                print(f"  trained PointerNet" + (f"; model saved to {ptr_path}" if ptr_path else ""))
+            except Exception as exc:
+                statuses.append(f"{inst.name} / PointerNet: failed: {type(exc).__name__}: {exc}")
 
         planned[inst.name] = {}
         if vi.get("ok"):
@@ -258,6 +299,10 @@ def run_all(cfg: Config):
                 env_rl = make_env(inst, seed, cfg); rl_agent.env = env_rl
                 res = rl_agent.run_episode(greedy=True, seed=seed)
                 records.append({"instance": inst.name, "agent": method, "run": run_idx + 1, "seed": seed, "route": res["route"], "cost": res["cost"], "return": res["return"], "done": res["done"]})
+            if ptr_agent is not None:
+                ptr_agent.env = make_env(inst, seed, cfg)
+                res = ptr_agent.run_episode(greedy=True, seed=seed)
+                records.append({"instance": inst.name, "agent": "PointerNet", "run": run_idx + 1, "seed": seed, "route": res["route"], "cost": res["cost"], "return": res["return"], "done": res["done"]})
             try:
                 res = HeuristicAgent(make_env(inst, seed, cfg)).run_episode(seed=seed)
                 records.append({"instance": inst.name, "agent": "Heuristic", "run": run_idx + 1, "seed": seed, **res})
@@ -289,6 +334,9 @@ def parse_args() -> Config:
     p.add_argument("--out", type=str, default=None)
     p.add_argument("--distribution", choices=["uniform", "fixed", "none"], default=None)
     p.add_argument("--method", choices=["REINFORCE", "AC", "A2C", "PPO"], nargs="+", default=["A2C"], help="One or more RL methods to train/evaluate.")
+    p.add_argument("--pointer-net", action="store_true", help="Also train and evaluate the Pointer Network agent.")
+    p.add_argument("--pointer-embed-dim", type=int, default=None, help="Embedding dimension for the Pointer Network (default 64).")
+    p.add_argument("--pointer-glimpses", type=int, default=None, help="Number of glimpse steps for the Pointer Network (default 1).")
     p.add_argument("--timesteps", type=int, default=None)
     p.add_argument("--n-envs", type=int, default=None, help="Number of synchronous training environments for RL.")
     p.add_argument("--minibatch-size", type=int, default=None, help="Mini-batch size used inside RL updates.")
@@ -326,6 +374,9 @@ def parse_args() -> Config:
     if args.actor_hidden is not None: cfg.actor_hidden = parse_hidden(args.actor_hidden)
     if args.critic_hidden is not None: cfg.critic_hidden = parse_hidden(args.critic_hidden)
     if args.no_save_models: cfg.save_models = False
+    if args.pointer_net: cfg.use_pointer_net = True
+    if args.pointer_embed_dim is not None: cfg.pointer_embed_dim = args.pointer_embed_dim
+    if args.pointer_glimpses is not None: cfg.pointer_n_glimpses = args.pointer_glimpses
     if args.list_instances:
         print(list_instance_text(load_instances(cfg.instance_file))); raise SystemExit(0)
     return cfg

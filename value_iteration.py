@@ -10,9 +10,11 @@ from env import StochasticTSPEnv
 
 
 def value_iteration(env: StochasticTSPEnv, gamma: float = 1.0, theta: float = 1e-10, max_iter: int = 10_000) -> dict:
-    states = [(cur, mask) for mask in range(env.full_mask + 1) for cur in range(env.n) if cur == 0 or (mask & (1 << (cur - 1)))]
+    depot = int(env.depot_city)
+    states = [(cur, mask) for mask in range(env.full_mask + 1) for cur in range(env.n) if cur == depot or env._action_bit(cur)]
     V = {s: 0.0 for s in states}
     policy: dict[tuple[int, int], int] = {}
+    it = 0
     for it in range(max_iter):
         delta = 0.0
         for s in states:
@@ -30,12 +32,12 @@ def value_iteration(env: StochasticTSPEnv, gamma: float = 1.0, theta: float = 1e
             policy[s] = valid[int(np.argmax(q))]
         if delta < theta:
             break
-    route, s, actions = [0], env.start_state, []
+    route, s, actions = [env.depot_city], env.start_state, []
     while s[1] != env.full_mask:
         a = policy[s]
         actions.append(a)
-        city = a + 1
+        city = env.action_to_city(a)
         route.append(city)
         s = env.transition(s, a).next_state
-    route.append(0)
+    route.append(env.depot_city)
     return {"value": float(V[env.start_state]), "expected_cost": float(-V[env.start_state]), "policy": policy, "route": route, "actions": actions, "iterations": it + 1, "V": V}

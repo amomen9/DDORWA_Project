@@ -82,28 +82,58 @@ class PolicyBasedAgent:
         action_t = torch.as_tensor(int(action), dtype=torch.long)
         return int(action), dist.log_prob(action_t), dist.entropy()
 
-    def act_batch(self, obs: np.ndarray, masks: np.ndarray, greedy: bool = False) -> np.ndarray:
-        logits = self._masked_logits(obs, masks)
-        dist = torch.distributions.Categorical(logits=logits)
-        actions = torch.argmax(logits, dim=-1) if greedy else dist.sample()
-        return actions.cpu().numpy().astype(int)
+    def act_batch(
+        self,
+        obs: np.ndarray,
+        masks: np.ndarray,
+        greedy: bool = False,
+        action_cities_batch: list[tuple[int, ...]] | None = None,
+    ) -> np.ndarray:
+        actions = []
+        logits = self.actor(self._tensor(obs, torch.float32))
+        for i in range(len(masks)):
+            mask_t = torch.as_tensor(masks[i], dtype=torch.bool)
+            logits_i = logits[i].masked_fill(~mask_t, -1e9)
+            dist = torch.distributions.Categorical(logits=logits_i)
+            action = torch.argmax(logits_i).item() if greedy else dist.sample().item()
+            actions.append(int(action))
+        return np.asarray(actions, dtype=int)
 
     def run_episode(self, greedy: bool = False, seed: int | None = None) -> dict:
         obs, _ = self.env.reset(seed)
-        traj = {"states": [], "actions": [], "rewards": [], "masks": [], "next_states": [], "dones": []}
-        route, total_return, done = [0], 0.0, False
+        states: list[np.ndarray] = []
+        actions: list[int] = []
+        rewards: list[float] = []
+        masks: list[np.ndarray] = []
+        next_states: list[np.ndarray] = []
+        dones: list[bool] = []
+        route, total_return, done = [self.env.depot_city], 0.0, False
         while not done:
             mask = self.env.valid_action_mask().copy()
             action, _, _ = self.act(obs, greedy=greedy, mask=mask)
             next_obs, reward, done, _, info = self.env.step(action)
-            for k, v in zip(traj.keys(), [obs, action, float(reward), mask, next_obs, bool(done)]):
-                traj[k].append(v)
+            states.append(obs.copy())
+            actions.append(int(action))
+            rewards.append(float(reward))
+            masks.append(mask.copy())
+            next_states.append(next_obs.copy())
+            dones.append(bool(done))
             obs = next_obs
             total_return += float(reward)
-            route.append(int(info.get("next_city", action + 1)))
-        route.append(0)
-        traj.update({"route": route, "return": total_return, "cost": -total_return, "done": done})
-        return traj
+            route.append(int(info.get("next_city", self.env.action_to_city(action))))
+        route.append(self.env.depot_city)
+        return {
+            "states": states,
+            "actions": actions,
+            "rewards": rewards,
+            "masks": masks,
+            "next_states": next_states,
+            "dones": dones,
+            "route": route,
+            "return": total_return,
+            "cost": -total_return,
+            "done": done,
+        }
 
     def _discounted_returns(self, rewards: list[float]) -> torch.Tensor:
         out, g = [], 0.0
@@ -116,8 +146,10 @@ class PolicyBasedAgent:
         rewards, next_states, dones = tr["rewards"], tr["next_states"], tr["dones"]
         T = len(rewards)
         out = torch.zeros(T, dtype=torch.float32)
+        critic = self.critic
+        assert critic is not None
         with torch.no_grad():
-            next_v = self.critic(self._tensor(np.asarray(next_states, dtype=np.float32))).squeeze(-1)
+            next_v = critic(self._tensor(np.asarray(next_states, dtype=np.float32))).squeeze(-1)
         for t in range(T):
             g = 0.0
             for k in range(self.cfg.n_step):
@@ -176,15 +208,18 @@ class PolicyBasedAgent:
             self.actor_opt.zero_grad(); actor_loss.backward(); self.actor_opt.step()
             critic_loss = torch.tensor(0.0)
         else:
-            values = self.critic(states).squeeze(-1)
+            critic = self.critic
+            critic_opt = self.critic_opt
+            assert critic is not None and critic_opt is not None
+            values = critic(states).squeeze(-1)
             critic_loss = F.mse_loss(values, targets)
-            self.critic_opt.zero_grad(); critic_loss.backward(); self.critic_opt.step()
+            critic_opt.zero_grad(); critic_loss.backward(); critic_opt.step()
 
             if self.method == "AC":
                 weight = targets
             else:  # A2C advantage target
                 with torch.no_grad():
-                    weight = targets - self.critic(states).squeeze(-1)
+                    weight = targets - critic(states).squeeze(-1)
             weight = self._normalize(weight.detach())
             dist = self._dist(states, masks)
             actor_loss = -(dist.log_prob(actions) * weight).mean() - self.cfg.entropy_coef * dist.entropy().mean()
@@ -194,6 +229,7 @@ class PolicyBasedAgent:
 
     def _ppo_advantages(self, trajectories: list[dict]):
         states, actions, masks, old_logps, advs, rets = [], [], [], [], [], []
+        assert self.critic is not None and self.critic_opt is not None
         for tr in trajectories:
             s = self._tensor(np.asarray(tr["states"], dtype=np.float32))
             ns = self._tensor(np.asarray(tr["next_states"], dtype=np.float32))
@@ -222,6 +258,9 @@ class PolicyBasedAgent:
         n = int(states.shape[0])
         mb = max(1, min(int(minibatch_size or n), n))
         actor_losses, critic_losses = [], []
+        critic = self.critic
+        critic_opt = self.critic_opt
+        assert critic is not None and critic_opt is not None
 
         for _ in range(PPO_EPOCHS):
             for idx in torch.randperm(n).split(mb):
@@ -231,14 +270,14 @@ class PolicyBasedAgent:
                 unclipped = ratio * adv[idx]
                 clipped = torch.clamp(ratio, 1.0 - PPO_CLIP, 1.0 + PPO_CLIP) * adv[idx]
                 actor_loss = -torch.min(unclipped, clipped).mean() - self.cfg.entropy_coef * dist.entropy().mean()
-                value_loss = F.mse_loss(self.critic(states[idx]).squeeze(-1), ret[idx])
+                value_loss = F.mse_loss(critic(states[idx]).squeeze(-1), ret[idx])
                 loss = actor_loss + PPO_VALUE_COEF * value_loss
 
-                self.actor_opt.zero_grad(); self.critic_opt.zero_grad(); loss.backward()
+                self.actor_opt.zero_grad(); critic_opt.zero_grad(); loss.backward()
                 if PPO_MAX_GRAD_NORM is not None:
                     torch.nn.utils.clip_grad_norm_(self.actor.parameters(), PPO_MAX_GRAD_NORM)
-                    torch.nn.utils.clip_grad_norm_(self.critic.parameters(), PPO_MAX_GRAD_NORM)
-                self.actor_opt.step(); self.critic_opt.step()
+                    torch.nn.utils.clip_grad_norm_(critic.parameters(), PPO_MAX_GRAD_NORM)
+                self.actor_opt.step(); critic_opt.step()
                 actor_losses.append(float(actor_loss.detach()))
                 critic_losses.append(float(value_loss.detach()))
 

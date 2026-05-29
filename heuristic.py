@@ -7,6 +7,9 @@ from env import StochasticTSPEnv
 class HeuristicAgent:
     def __init__(self, env: StochasticTSPEnv, risk_weight: float = 0.5, lookahead_weight: float = 0.2, return_weight: float = 0.1, binary_penalty: float = 5.0):
         self.env = env
+        self.env._fixed_depot_city = 0
+        self.env._set_depot(0)
+        self.env._has_reset = True
         self.base = np.asarray(env.base, dtype=float)
         self.delay_mask = np.asarray(env.delay_mask, dtype=float)
         # Sees only whether there may be delay, not max-delay values/distribution.
@@ -30,11 +33,11 @@ class HeuristicAgent:
 
     def run_episode(self, seed: int | None = None) -> dict:
         obs, _ = self.env.reset(seed)
-        ret, done, route = 0.0, False, [0]
+        ret, done, route = 0.0, False, [self.env.depot_city]
         while not done:
             a = self.act(obs)
             obs, r, done, _, info = self.env.step(a)
             ret += float(r)
-            route.append(int(info.get("next_city", a + 1)))
-        route.append(0)
+            route.append(int(info.get("next_city", self.env.action_to_city(a))))
+        route.append(self.env.depot_city)
         return {"route": route, "cost": -ret, "return": ret, "done": done}

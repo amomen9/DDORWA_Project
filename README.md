@@ -20,6 +20,7 @@ The compared methods are:
 VI              exact expected-model value iteration; skipped safely for large n
 Classic DP      deterministic Held-Karp solver on the base matrix; skipped safely for large n
 RL              REINFORCE / AC / A2C / PPO trained by stochastic interaction
+PointerNet      Pointer Network with attention + LSTM decoder, trained with A2C
 Heuristic       risk-aware non-learning policy using base matrix + delay locations
 ```
 
@@ -28,16 +29,17 @@ RL training is step-budgeted and episode-updated: `--timesteps` controls total e
 ## Files
 
 ```text
-env.py                 stochastic TSP environment
-instances.py           built-ins, JSON loader, random matrix generator
-value_iteration.py     expected-model Bellman value iteration
-classic_DP.py          deterministic Held-Karp DP
-RL_policy_based.py     REINFORCE, AC, A2C, PPO agents
-RL_trainer.py          generic training loop
-heuristic.py           risk-aware heuristic
-helper.py              multi-seed RL experiment + curve plotting
-EXP_ALL.py             fair final comparison
-EXP_RL.py              RL learning / HPO curves
+env.py                   stochastic TSP environment
+instances.py             built-ins, JSON loader, random matrix generator
+value_iteration.py       expected-model Bellman value iteration
+classic_DP.py            deterministic Held-Karp DP
+RL_policy_based.py       REINFORCE, AC, A2C, PPO agents
+RL_pointer_network.py    Pointer Network agent (attention + LSTM decoder, A2C update)
+RL_trainer.py            generic training loop
+heuristic.py             risk-aware heuristic
+helper.py                multi-seed RL experiment + curve plotting
+EXP_ALL.py               fair final comparison
+EXP_RL.py                RL learning / HPO curves
 ```
 
 ## Instances
@@ -99,6 +101,21 @@ python EXP_ALL.py --quick
 python EXP_ALL.py --instances 3 --method A2C --timesteps 10000 --runs 100 --seed 42
 python EXP_ALL.py --instances 1 3 4 --method AC --timesteps 5000 --runs 50
 python EXP_ALL.py --random 25 --method A2C --timesteps 20000 --runs 50 --exact-time-min 5
+```
+
+Pointer Network:
+
+```bat
+python EXP_ALL.py --pointer-net --random 20 --timesteps 20000 --runs 30
+python EXP_ALL.py --pointer-net --method A2C --instances 3 --timesteps 50000 --runs 50
+```
+
+Pointer Network flags:
+
+```text
+--pointer-net              include the Pointer Network agent in training and evaluation
+--pointer-embed-dim N      embedding dimension (default 64)
+--pointer-glimpses N       number of glimpse steps (default 1)
 ```
 
 Safety for exact methods:

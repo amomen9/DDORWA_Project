@@ -3,11 +3,20 @@ from __future__ import annotations
 import numpy as np
 
 
-def solve_classic_dp(matrix, max_tours: int = 1) -> dict:
+def solve_classic_dp(matrix, max_tours: int = 1, depot_city: int = 0) -> dict:
     dist = np.asarray(matrix, dtype=np.float64)
     n = dist.shape[0]
     if n == 1:
-        return {"cost": 0.0, "routes": [[0, 0]]}
+        return {"cost": 0.0, "routes": [[int(depot_city), int(depot_city)]]}
+
+    depot_city = int(depot_city)
+    if not (0 <= depot_city < n):
+        raise ValueError(f"depot_city must be in [0, {n - 1}]")
+
+    order = [depot_city] + [i for i in range(n) if i != depot_city]
+    inv_order = {new: old for new, old in enumerate(order)}
+    dist = dist[np.ix_(order, order)]
+
     full = (1 << n) - 1
     dp = {(1, 0): 0.0}
     parent: dict[tuple[int, int], list[int]] = {}
@@ -28,6 +37,7 @@ def solve_classic_dp(matrix, max_tours: int = 1) -> dict:
                     dp[nk], parent[nk] = val, [j]
                 elif abs(val - old) <= 1e-12:
                     parent.setdefault(nk, []).append(j)
+
     best, lasts = np.inf, []
     for j in range(1, n):
         val = dp.get((full, j), np.inf) + dist[j, 0]
@@ -50,7 +60,7 @@ def solve_classic_dp(matrix, max_tours: int = 1) -> dict:
     routes = []
     for j in lasts:
         for r in backtrack(full, j):
-            routes.append(r + [0])
+            routes.append([int(inv_order[idx]) for idx in (r + [0])])
             if len(routes) >= max_tours:
                 break
         if len(routes) >= max_tours:

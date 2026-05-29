@@ -46,14 +46,15 @@ def _collect_parallel_episodes(agent: PolicyBasedAgent, envs: list[StochasticTSP
     for i, env in enumerate(envs):
         o, _ = env.reset(seed0 + 10_000 * batch_idx + i)
         obs.append(o)
-        trajectories.append({"states": [], "actions": [], "rewards": [], "masks": [], "next_states": [], "dones": [], "route": [0], "return": 0.0})
+        trajectories.append({"states": [], "actions": [], "rewards": [], "masks": [], "next_states": [], "dones": [], "route": [env.depot_city], "return": 0.0})
 
     done = np.zeros(len(envs), dtype=bool)
     while not bool(done.all()):
         active = np.where(~done)[0]
         obs_batch = np.asarray([obs[i] for i in active], dtype=np.float32)
         masks = np.asarray([envs[i].valid_action_mask() for i in active], dtype=bool)
-        actions = agent.act_batch(obs_batch, masks, greedy=False)
+        action_cities_batch = [envs[i].action_cities for i in active]
+        actions = agent.act_batch(obs_batch, masks, greedy=False, action_cities_batch=action_cities_batch)
         for local_i, env_i in enumerate(active):
             env = envs[env_i]
             tr = trajectories[env_i]
@@ -66,12 +67,12 @@ def _collect_parallel_episodes(agent: PolicyBasedAgent, envs: list[StochasticTSP
             tr["masks"].append(mask)
             tr["next_states"].append(next_obs)
             tr["dones"].append(bool(d))
-            tr["route"].append(int(info.get("next_city", action + 1)))
+            tr["route"].append(int(info.get("next_city", env.action_to_city(action))))
             tr["return"] += float(reward)
             obs[env_i] = next_obs
             done[env_i] = bool(d)
             if d:
-                tr["route"].append(0)
+                tr["route"].append(env.depot_city)
                 tr["cost"] = -float(tr["return"])
                 tr["done"] = True
     return trajectories

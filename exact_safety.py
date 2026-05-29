@@ -30,10 +30,11 @@ def _available_memory_bytes() -> int | None:
         return int(psutil.virtual_memory().available)
     except Exception:
         pass
-    if hasattr(os, "sysconf"):
+    sysconf = getattr(os, "sysconf", None)
+    if sysconf is not None:
         try:
-            pages = os.sysconf("SC_AVPHYS_PAGES")
-            page_size = os.sysconf("SC_PAGE_SIZE")
+            pages = sysconf("SC_AVPHYS_PAGES")
+            page_size = sysconf("SC_PAGE_SIZE")
             return int(pages * page_size)
         except Exception:
             return None
@@ -80,21 +81,23 @@ def format_bytes(num_bytes: int | None) -> str:
     return f"{value:.2f} TB"
 
 
-def _dp_job(matrix) -> dict[str, Any]:
+def _dp_job(matrix, depot_city: int = 0) -> dict[str, Any]:
     from classic_DP import solve_classic_dp
     from env import actions_from_route
-    out = solve_classic_dp(matrix, max_tours=1)
+    out = solve_classic_dp(matrix, max_tours=1, depot_city=depot_city)
     # Do not send the exponential DP table back to the parent process.
     out.pop("dp", None)
     route = out["routes"][0] if out.get("routes") else []
-    out["actions"] = actions_from_route(route) if route else []
+    out["actions"] = actions_from_route(route, depot_city=depot_city) if route else []
     return out
 
 
 def _vi_job(env_kwargs: dict[str, Any], seed: int | None) -> dict[str, Any]:
     from env import StochasticTSPEnv
     from value_iteration import value_iteration
-    out = value_iteration(StochasticTSPEnv(**env_kwargs, seed=seed))
+    env = StochasticTSPEnv(**env_kwargs, seed=seed)
+    env.reset(seed)
+    out = value_iteration(env)
     # Do not send the exponential value table / policy dictionary back.
     out.pop("V", None)
     out.pop("policy", None)
