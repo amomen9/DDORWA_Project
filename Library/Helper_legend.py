@@ -5,7 +5,9 @@ Contents
 --------
 LegendEntry             - Type alias: (display_label, show_flag).
 _fmt                    - Format numbers safely for filenames.
-_fmt_legend             - Format numbers for legend display (sci-notation threshold).
+_format_number_normal   - Render a number in normal (non-scientific) form.
+_format_number_sci      - Render a number in scientific form (or None).
+_fmt_legend             - Format numbers for legend display (shortest of normal/sci).
 _format_legend_value    - Format legend values, unwrapping single-item containers.
 _format_legend_label    - Pass-through label formatter (kept as an extension point).
 _normalize_legend_entry - Normalize a legend entry to a (label, show_flag) pair.
@@ -27,29 +29,76 @@ def _fmt(v):
     return str(v)
 
 
+def _format_number_normal(v: Any) -> str:
+    """Render a number in normal (non-scientific) form.
+
+    Uses the shortest round-trip representation, so values are faithful
+    (no precision loss): integers keep all their digits and floats keep
+    just enough digits to be reproduced exactly.
+    """
+    if isinstance(v, (bool, np.bool_)):
+        return "✓" if v else "✗"
+
+    if isinstance(v, (int, np.integer)):
+        return str(int(v))
+
+    if isinstance(v, (float, np.floating)):
+        if not np.isfinite(v):
+            return str(v)
+        # Keep the original dtype so float32 values are not shown with
+        # spurious float64-promotion digits (e.g. 0.99 -> 0.9900000095...).
+        return np.format_float_positional(v, trim="-")
+
+    return str(v)
+
+
+def _format_number_sci(v: Any) -> str | None:
+    """Render a number in scientific form, or None if not a finite number.
+
+    Mantissa/exponent are the shortest round-trip form (faithful), and the
+    exponent is compacted (e.g. 'e-04' -> 'e-4', 'e+06' -> 'e6').
+    """
+    if isinstance(v, (bool, np.bool_)):
+        return None
+
+    if isinstance(v, (int, np.integer)):
+        n = int(v)
+        if n == 0:
+            return "0"
+        sign = "-" if n < 0 else ""
+        digits = str(abs(n))
+        exponent = len(digits) - 1
+        mantissa_digits = digits.rstrip("0") or "0"
+        if len(mantissa_digits) == 1:
+            mantissa = mantissa_digits
+        else:
+            mantissa = mantissa_digits[0] + "." + mantissa_digits[1:]
+        return f"{sign}{mantissa}e{exponent}"
+
+    if isinstance(v, (float, np.floating)):
+        if not np.isfinite(v):
+            return None
+        mantissa, exponent = np.format_float_scientific(v, trim="-").split("e")
+        return f"{mantissa}e{int(exponent)}"
+
+    return None
+
+
 def _fmt_legend(v: Any) -> str:
     """Format numbers for legend display.
 
-    - Use scientific notation for very small/large numbers.
-    - Remove unnecessary trailing zeros.
-    - Keep at most 2 digits after the decimal point.
+    Each number is written in scientific notation when that is strictly
+    shorter than its normal form, otherwise in normal form. Ties favor
+    normal form.
     """
-    if isinstance(v, (float, np.floating)):
-        x = float(v)
-        if x == 0.0:
-            return "0"
+    if isinstance(v, (bool, np.bool_)):
+        return "✓" if v else "✗"
 
-        ax = abs(x)
-        if ax < 1e-3 or ax >= 1e3:
-            mantissa, exponent = f"{x:.2e}".split("e")
-            mantissa = mantissa.rstrip("0").rstrip(".")
-            exponent = str(int(exponent))
-            return f"{mantissa}e{exponent}"
-
-        text = f"{x:.2f}".rstrip("0").rstrip(".")
-        return text
-
-    return str(v)
+    normal = _format_number_normal(v)
+    sci = _format_number_sci(v)
+    if sci is not None and len(sci) < len(normal):
+        return sci
+    return normal
 
 
 def _format_legend_value(val: Any) -> str:
@@ -159,8 +208,8 @@ def _build_legend_parts(legend: dict[str, LegendEntry], cfg: dict[str, Any]) -> 
         if val is None:
             continue
         label = _format_legend_label(label)
-        if isinstance(val, bool):
-            parts.append(f"{label}{val}")
+        if isinstance(val, (bool, np.bool_)):
+            parts.append(f"{label}{'✓' if val else '✗'}")
         else:
             parts.append(f"{label}{_format_legend_value(val)}")
     return parts

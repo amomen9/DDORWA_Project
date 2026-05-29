@@ -208,9 +208,9 @@ def run_selected_experiments(
     worst_cost = gc.get("TSP_Worst_Cost", None)
     summary_text = None
     if best_cost is not None and worst_cost is not None:
-        from .Helper_legend import _fmt_legend
+        from .Helper_legend import _format_number_normal
 
-        summary_text = f"Best: {_fmt_legend(best_cost)} - Worst: {_fmt_legend(worst_cost)}"
+        summary_text = f"Best: {_format_number_normal(best_cost)} - Worst: {_format_number_normal(worst_cost)}"
 
     plot_configs = []
     for window in plot_smoothing_windows:

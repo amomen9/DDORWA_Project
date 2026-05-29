@@ -80,7 +80,7 @@ def Test_TSP(input=None):
         "MIN_UNUSED_CPU_CORES": 5,
         "n_repetitions": 8,
         "k_order_aggregation_methods": {
-            "enabled": [True],
+            "enabled": [True],      # ✓/✗
             "inclusion_or_exclusion_mode": ["inclusion"],
             "ordering_timesteps": ["n_timesteps"],
             "mean": [True],
@@ -91,7 +91,7 @@ def Test_TSP(input=None):
             "legend_parameters": {
                 "enabled": [r"k-agg: ", True],
                 "inclusion_or_exclusion_mode": [r"mode: ", True],
-                "ordering_timesteps": [r"$t_{\mathrm{ord}}$: ", False],
+                "ordering_timesteps": [r"$t_{\mathrm{ord}}$: ", True],
                 "mean": [r"mean", False],
                 "k_order_max": [r"$k_{\max}$: ", True],
                 "k_order_min": [r"$k_{\min}$: ", False],
@@ -111,7 +111,7 @@ def Test_TSP(input=None):
         "TSP_Worst_Cost": worst_cost,
         "use_existing_disk_data": True,
         "Environment": dp_env,
-        "n_timesteps": 2e5,
+        "n_timesteps": 1e6,
         "max_episode_length": dp_env.n_cities + 1,
         "base_seed": 42,
         "eval_interval": 250,
@@ -125,7 +125,7 @@ def Test_TSP(input=None):
     included_algorithms = {
         "A2C": False,
         "PPO": True,
-        "SAC": True,
+        "SAC": False,
     }
 
     a2c_config = {
@@ -141,7 +141,7 @@ def Test_TSP(input=None):
             "actor_lr": [r"A-$\alpha$:", True],
             "critic_lr": [r"C-$\beta$:", True],
             "actor_hidden_nn": [r"A-NN:", True],
-            "critic_hidden_nn": [r"C-NN:", True],
+            "critic_hidden_nn": [r"C-NN:", False],
             "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
             "TN_step": [r"TN:", False],
         },
