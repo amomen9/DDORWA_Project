@@ -71,7 +71,10 @@ class TSP_Policy_Based_Agent(TSP_Base_Agent):
             return mask
 
         for action in range(self.n_actions):
-            next_city = action + 1
+            # Map the action to its city via the env so the mask honours the
+            # active (possibly non-zero, cycling) depot rather than assuming
+            # actions map to cities 1..n-1.
+            next_city = self.env._action_to_city(action)
             if next_city in visited_cities or next_city == current_location:
                 mask[action] = True
 

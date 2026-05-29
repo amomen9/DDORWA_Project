@@ -39,7 +39,9 @@ def _invalid_action_mask(env, n_actions):
         return mask
     current = getattr(env, "current_location", None)
     for action in range(n_actions):
-        next_city = action + 1
+        # Honour the env's active depot instead of assuming actions map to
+        # cities 1..n-1 (the depot cycles and may be any city).
+        next_city = env._action_to_city(action)
         if next_city in visited or next_city == current:
             mask[action] = True
     return mask
@@ -67,19 +69,20 @@ def _select_action(actor, obs, n_actions, env, action_selection_method):
 def _rollout_on_env(env, actor, action_selection_method):
     obs, _ = env.reset()
     n_actions = env.n_actions
+    depot = env.current_depot_city
     tour = [env.current_location]
     done, truncated = False, False
     while not (done or truncated):
         action = _select_action(actor, obs, n_actions, env, action_selection_method)
-        chosen_city = action + 1  # actions 0..n-2 map to cities 1..n-1
+        chosen_city = env._action_to_city(action)  # depot-aware action -> city
         obs, _, done, truncated, info = env.step(action)
         if info.get("invalid_action"):
             break  # leave tour as-is; validate_tour() will mark it invalid
         # When all cities have been visited, env.step() auto-appends the
-        # closing edge back to the depot, leaving current_location at 0.
+        # closing edge back to the depot, leaving current_location at the depot.
         # Record both the chosen city and the depot in that case so the tour
         # contains every visit explicitly.
-        if env.current_location != chosen_city and chosen_city != 0:
+        if env.current_location != chosen_city and chosen_city != depot:
             tour.append(chosen_city)
             tour.append(env.current_location)
         else:

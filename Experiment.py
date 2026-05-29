@@ -77,7 +77,7 @@ def Test_TSP(input=None):
     worst_cost = None if result is None else result["worst"]["cost"]
 
     global_config = {
-        "MIN_UNUSED_CPU_CORES": 4,
+        "MIN_UNUSED_CPU_CORES": 5,
         "n_repetitions": 8,
         "k_order_aggregation_methods": {
             "enabled": [True],

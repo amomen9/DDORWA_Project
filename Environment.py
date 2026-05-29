@@ -61,6 +61,7 @@ class StochasticTSPEnvironment:
         initialize_dp_table=False,
         initialize_noise=False,
         seed=None,
+        depot_city=None,
     ):
         # Backward-compatible argument handling: many call sites pass the
         # duration matrix as the first positional argument ('cls(matrix)').
@@ -82,8 +83,13 @@ class StochasticTSPEnvironment:
         self.seed = seed
 
         # Depot cycles across resets / reseeds.
-        # current_depot_city = depot used for the active episode
-        # depot_city = next depot to use on the next reset
+        #   current_depot_city = depot used for the active episode
+        #   depot_city         = next depot to use on the next reset
+        # Both are 0-indexed internally. The actual starting depot is resolved
+        # below, once self.n is known (random when 'depot_city' is None, or the
+        # explicitly requested 1-indexed city otherwise). 'self._depot_arg'
+        # holds the user request so it can be applied after the matrix is sized.
+        self._depot_arg = depot_city
         self.depot_city = 0
         self.current_depot_city = 0
 
@@ -108,6 +114,15 @@ class StochasticTSPEnvironment:
 
         self.n = int(self.duration_matrix.shape[0])
         self.n_cities = self.n
+
+        # Resolve the starting depot now that the number of cities is known.
+        # depot_city=None  -> random depot in 0..n-1 (seeded by 'seed' when given
+        #                     so instances stay reproducible).
+        # depot_city=k     -> 1-indexed city name (matching uncertain_routes'
+        #                     convention); stored 0-indexed as k-1.
+        start_depot = self._resolve_start_depot(self._depot_arg, seed)
+        self.depot_city = start_depot
+        self.current_depot_city = start_depot
 
         if initialize_dp_table not in {True, False}:
             raise ValueError("initialize_dp_table must be either True or False.")
@@ -274,6 +289,24 @@ class StochasticTSPEnvironment:
     # ------------------------------------------------------------------
     # Depot cycle / reseed helpers
     # ------------------------------------------------------------------
+    def _resolve_start_depot(self, depot_city, seed):
+        """Resolve the 0-indexed starting depot for a fresh environment instance.
+
+        'depot_city is None' selects a random depot in '0..n-1' (every new
+        instance starts at a random depot, not necessarily city 1). When 'seed'
+        is provided the selection is reproducible. An explicit 'depot_city' is a
+        1-indexed city name (1..n) and is converted to the 0-indexed depot.
+        """
+        if depot_city is None:
+            return int(np.random.default_rng(seed).integers(self.n))
+        if isinstance(depot_city, bool) or not isinstance(depot_city, (int, np.integer)):
+            raise TypeError("depot_city must be a 1-indexed integer city name or None.")
+        if depot_city < 1 or depot_city > self.n:
+            raise ValueError(
+                f"depot_city must be a 1-indexed city in 1..{self.n}, got {depot_city}."
+            )
+        return int(depot_city) - 1
+
     def _advance_depot_city(self):
         """Advance the depot city cyclically through the available city indices."""
         self.depot_city = (self.depot_city + 1) % self.n
@@ -289,9 +322,17 @@ class StochasticTSPEnvironment:
         return available_cities[action]
 
     def reseed_noise(self, new_seed=None, advance_depot=True):
-        """|Immutable| Resample the noise matrix with a new seed, keeping the same potential uncertainty."""
+        """|Immutable| Resample the noise matrix with a new seed, keeping the same potential uncertainty.
+
+        Mirrors ``reset`` for the depot cycle: when ``advance_depot`` is True the
+        pending depot becomes the active one and the pending pointer advances by
+        one (cyclically), so the depot increments on every reseed just as it does
+        on every reset. ``advance_depot=False`` (used during construction) leaves
+        the depot untouched.
+        """
         self.seed = new_seed
         if advance_depot:
+            self.current_depot_city = self.depot_city
             self._advance_depot_city()
         potential_uncertainty_matrix = self.potential_uncertainty_matrix
         if potential_uncertainty_matrix is None:
@@ -497,6 +538,10 @@ class StochasticTSPEnvironment:
 
         # Best-effort cleanup (especially helpful for large object-dtype arrays)
         gc.collect()
+
+    def get_depot(self):
+        """Return the current depot city for the active episode."""
+        return self.current_depot_city
 
     def get_duration(self, i, j):
         return self.duration_matrix[i][j]

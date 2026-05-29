@@ -23,8 +23,12 @@ from Library.Library_env_elements import format_tour, subsets_of_size
 _EPS = 1e-9
 
 
-def _compute_held_karp_dp_table(duration_matrix: np.ndarray, reuse_table: np.ndarray | None = None) -> np.ndarray:
-    """Build the Held-Karp bottom-up DP table for a duration matrix."""
+def _compute_held_karp_dp_table(duration_matrix: np.ndarray, reuse_table: np.ndarray | None = None, depot: int = 0) -> np.ndarray:
+    """Build the Held-Karp bottom-up DP table for a duration matrix.
+
+    ``depot`` is the 0-indexed start/end city (defaults to 0); the table is
+    built over subsets of the non-depot cities.
+    """
     dist = np.asarray(duration_matrix, dtype=float)
     n = len(dist)
 
@@ -39,23 +43,26 @@ def _compute_held_karp_dp_table(duration_matrix: np.ndarray, reuse_table: np.nda
         return dp
 
     if n == 2:
-        dp[1 << 1, 1] = dist[0, 1]
+        other = next(c for c in range(n) if c != depot)
+        dp[1 << other, other] = dist[depot, other]
         return dp
 
-    for l in range(1, n):
-        dp[1 << l, l] = dist[0, l]
+    for l in range(n):
+        if l == depot:
+            continue
+        dp[1 << l, l] = dist[depot, l]
 
     for size in range(2, n):
-        for S in subsets_of_size(n, size):
-            for l in range(1, n):
-                if not (S & (1 << l)):
+        for S in subsets_of_size(n, size, depot=depot):
+            for l in range(n):
+                if l == depot or not (S & (1 << l)):
                     continue
 
                 S_no_l = S ^ (1 << l)
                 best = np.inf
 
-                for m in range(1, n):
-                    if not (S_no_l & (1 << m)):
+                for m in range(n):
+                    if m == depot or not (S_no_l & (1 << m)):
                         continue
                     prev = dp[S_no_l, m]
                     if not np.isfinite(prev):
@@ -464,6 +471,7 @@ def _print_trial_summary(
     n_repetitions,
     det_optimal_cost,
     avg_cost,
+    worst_cost,
     det_optimal_tours,
     avg_tours,
     det_matrix,
@@ -480,6 +488,7 @@ def _print_trial_summary(
     print("  Optimal solutions:")
     print(f"  Optimal Deterministic tour cost: {det_optimal_cost:.2f}")
     print(f"  Optimal Uncertain     tour cost: {avg_cost:.2f}")
+    print(f"  {det_optimal_cost:.2f} <= Solution Boundary <= {worst_cost:.2f}")
     print()
     if not print_equivalency_table:
         return
@@ -574,7 +583,7 @@ def run_single_DP_experiment(
         worst_dp_table_snapshot = None
 
         if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(det_matrix, reuse_table=working_dp_table)
+            working_dp_table = _compute_held_karp_dp_table(det_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
             best_dp_table_snapshot = np.array(working_dp_table, copy=True)
 
         for t in det_optimal_tours:
@@ -598,7 +607,7 @@ def run_single_DP_experiment(
 
         env.destroy_state_table()
         if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(expected_matrix, reuse_table=working_dp_table)
+            working_dp_table = _compute_held_karp_dp_table(expected_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
             expected_dp_table_snapshot = np.array(working_dp_table, copy=True)
 
         for t in expected_tours:
@@ -624,7 +633,7 @@ def run_single_DP_experiment(
 
         env.destroy_state_table()
         if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(worst_matrix, reuse_table=working_dp_table)
+            working_dp_table = _compute_held_karp_dp_table(worst_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
             worst_dp_table_snapshot = np.array(working_dp_table, copy=True)
 
         for t in worst_tours:
@@ -642,6 +651,7 @@ def run_single_DP_experiment(
             n_repetitions=1,
             det_optimal_cost=det_optimal_cost,
             avg_cost=expected_cost,
+            worst_cost=worst_cost,
             det_optimal_tours=det_optimal_tours,
             avg_tours=expected_tours,
             det_matrix=det_matrix_for_report,

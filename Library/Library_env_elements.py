@@ -180,13 +180,14 @@ def tour_cost(duration_matrix, tour):
     return sum(duration_matrix[tour[i]][tour[i + 1]] for i in range(len(tour) - 1))
 
 
-def subsets_of_size(n, size):
-    """Generate all subset codes for subsets of {1,...,n-1} with given number of elements.
+def subsets_of_size(n, size, depot=0):
+    """Generate all subset codes for subsets of the non-depot cities of a given size.
 
     Each subset is encoded as an integer where 2**j is added for each city j in the subset.
-    City 0 is never included (it is the depot).
+    The depot city (0-indexed, default 0) is never included.
     """
-    for combo in itertools.combinations(range(1, n), size):
+    cities = [c for c in range(n) if c != depot]
+    for combo in itertools.combinations(cities, size):
         subset_cities_code = 0
         for c in combo:
             subset_cities_code += 2**c

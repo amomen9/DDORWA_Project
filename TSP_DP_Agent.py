@@ -17,6 +17,9 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
     def __init__(self, env, scenario_choice="expected"):
         super().__init__(env)
+        # Held-Karp starts and ends at the environment's active depot, which
+        # may be any city (it is randomised per instance and cycles on reset).
+        self.depot = int(getattr(env, "current_depot_city", 0))
         # The classic DP solver receives the *known* expected stochastic
         # matrix D + U * I * 0.5 (provided by the Environment), not the
         # random per-instance sample used by the training agents.
@@ -80,58 +83,64 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         Reference: Section 5.3, slides 16-17.
 
-        State  : (S, l)  where  S ⊆ {1,…,n-1},  l ∈ S
-        Meaning: minimum-cost path from city 0 visiting every city in S,
+        State  : (S, l)  where  S ⊆ (cities \\ {depot}),  l ∈ S
+        Meaning: minimum-cost path from the depot visiting every city in S,
                  ending at city l. When ``maximize`` is True, the same state
                  stores the maximum-cost path instead.
 
-        Base case   : C({l}, l) = dist[0][l]
+        Base case   : C({l}, l) = dist[depot][l]
         Recurrence  : C(S, l)  = min_{m ∈ S\\{l}} { C(S\\{l}, m) + dist[m][l] }
-        Final answer: min_{l}  { C({1,…,n-1}, l) + dist[l][0] }
+        Final answer: min_{l}  { C(cities\\{depot}, l) + dist[l][depot] }
         """
         n = self.n
         dist = self.duration_matrix
+        depot = self.depot
         INF = float("-inf") if maximize else float("inf")
 
         # Handle trivial cases
         if n <= 1:
             self.optimal_cost = 0
-            self.optimal_tours = [[0, 0]] if n == 1 else []
+            self.optimal_tours = [[depot, depot]] if n == 1 else []
             return self.optimal_cost, self.optimal_tours
         if n == 2:
-            cost = dist[0][1] + dist[1][0]
+            other = next(c for c in range(n) if c != depot)
+            cost = dist[depot][other] + dist[other][depot]
             self.optimal_cost = cost
-            self.optimal_tours = [[0, 1, 0]]
+            self.optimal_tours = [[depot, other, depot]]
             return self.optimal_cost, self.optimal_tours
 
         n_subset_count = 2**n
         dp = [[INF] * n for _ in range(n_subset_count)]
 
         # Base cases: singleton subsets (Ref: slide 16)
-        for l in range(1, n):
-            dp[2**l][l] = dist[0][l]
+        for l in range(n):
+            if l == depot:
+                continue
+            dp[2**l][l] = dist[depot][l]
 
         # Fill DP table for subsets of increasing size (Ref: slide 17 example)
         for size in range(2, n):
-            for S in subsets_of_size(n, size):
-                for l in range(1, n):
-                    if not (S // 2**l) % 2:
+            for S in subsets_of_size(n, size, depot=depot):
+                for l in range(n):
+                    if l == depot or not (S // 2**l) % 2:
                         continue
                     S_no_l = S - 2**l
                     best = INF
-                    for m in range(1, n):
-                        if not (S_no_l // 2**m) % 2:
+                    for m in range(n):
+                        if m == depot or not (S_no_l // 2**m) % 2:
                             continue
                         val = dp[S_no_l][m] + dist[m][l]
                         if (val > best) if maximize else (val < best):
                             best = val
                     dp[S][l] = best
 
-        # Close the tour by returning to city 0 (Ref: slide 16 final step)
-        full = 2**n - 2  # cities 1..n-1 all included
+        # Close the tour by returning to the depot (Ref: slide 16 final step)
+        full = (2**n - 1) - 2**depot  # all non-depot cities included
         best_cost = INF
-        for l in range(1, n):
-            val = dp[full][l] + dist[l][0]
+        for l in range(n):
+            if l == depot:
+                continue
+            val = dp[full][l] + dist[l][depot]
             if (val > best_cost) if maximize else (val < best_cost):
                 best_cost = val
 
@@ -139,8 +148,8 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         # Find all last cities that achieve the optimum
         last_cities = [
-            l for l in range(1, n)
-            if abs(dp[full][l] + dist[l][0] - best_cost) < _EPS
+            l for l in range(n)
+            if l != depot and abs(dp[full][l] + dist[l][depot] - best_cost) < _EPS
         ]
 
         # Reconstruct all optimal tours via backtracking
@@ -153,7 +162,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
                 max_optimal_tours - len(self.optimal_tours),
                 maximize=maximize,
             ):
-                self.optimal_tours.append([0] + path + [0])
+                self.optimal_tours.append([depot] + path + [depot])
                 if len(self.optimal_tours) >= max_optimal_tours:
                     break
             if len(self.optimal_tours) >= max_optimal_tours:
@@ -171,8 +180,8 @@ class TSP_DP_Agent(TSP_Base_Agent):
         S_no_l = S - 2**l
         target = dp[S][l]
         paths = []
-        for m in range(1, self.n):
-            if not (S_no_l // 2**m) % 2:
+        for m in range(self.n):
+            if m == self.depot or not (S_no_l // 2**m) % 2:
                 continue
             candidate = dp[S_no_l][m] + self.duration_matrix[m][l]
             if abs(candidate - target) < _EPS:
@@ -193,26 +202,28 @@ class TSP_DP_Agent(TSP_Base_Agent):
         Reference: Section 5.4, slides 19-21.
 
         State  : (i, S)  where i = current city,
-                 S ⊆ {1,…,n-1}\\{i} = cities still to visit
+                 S ⊆ (cities \\ {depot}) \\ {i} = cities still to visit
         Meaning: minimum cost to start from city i, visit all cities in S,
-                 then return to city 0. When ``maximize`` is True, the same
+                 then return to the depot. When ``maximize`` is True, the same
                  state stores the maximum-cost path instead.
 
-        Base case   : C(i, ∅) = dist[i][0]
+        Base case   : C(i, ∅) = dist[i][depot]
         Recurrence  : C(i, S)  = min_{j ∈ S} { dist[i][j] + C(j, S\\{j}) }
-        Final answer: C(0, {1,…,n-1})
+        Final answer: C(depot, cities\\{depot})
         """
         n = self.n
         dist = self.duration_matrix
+        depot = self.depot
 
         if n <= 1:
             self.optimal_cost = 0
-            self.optimal_tours = [[0, 0]] if n == 1 else []
+            self.optimal_tours = [[depot, depot]] if n == 1 else []
             return self.optimal_cost, self.optimal_tours
         if n == 2:
-            cost = dist[0][1] + dist[1][0]
+            other = next(c for c in range(n) if c != depot)
+            cost = dist[depot][other] + dist[other][depot]
             self.optimal_cost = cost
-            self.optimal_tours = [[0, 1, 0]]
+            self.optimal_tours = [[depot, other, depot]]
             return self.optimal_cost, self.optimal_tours
 
         memo = {}
@@ -220,15 +231,15 @@ class TSP_DP_Agent(TSP_Base_Agent):
 
         def dp(i, S):
             if S == 0:
-                return dist[i][0]
+                return dist[i][depot]
             key = (i, S)
             if key in memo:
                 return memo[key]
 
             best = float("-inf") if maximize else float("inf")
             best_js = []
-            for j in range(1, n):
-                if not (S // 2**j) % 2:
+            for j in range(n):
+                if j == depot or not (S // 2**j) % 2:
                     continue
                 val = dist[i][j] + dp(j, S - 2**j)
                 if (val > best + _EPS) if maximize else (val < best - _EPS):
@@ -241,12 +252,12 @@ class TSP_DP_Agent(TSP_Base_Agent):
             choices[key] = best_js
             return best
 
-        full = 2**n - 2
-        self.optimal_cost = dp(0, full)
+        full = (2**n - 1) - 2**depot
+        self.optimal_cost = dp(depot, full)
 
         # Reconstruct all optimal tours (same recurrence structure as slides 20-21)
         self.optimal_tours = []
-        self._backtrack_td(choices, 0, full, [0], max_optimal_tours)
+        self._backtrack_td(choices, depot, full, [depot], max_optimal_tours)
 
         return self.optimal_cost, self.optimal_tours
 
@@ -255,7 +266,7 @@ class TSP_DP_Agent(TSP_Base_Agent):
         if len(self.optimal_tours) >= max_optimal_tours:
             return
         if S == 0:
-            self.optimal_tours.append(path + [0])
+            self.optimal_tours.append(path + [self.depot])
             return
         for j in choices.get((i, S), []):
             self._backtrack_td(choices, j, S - 2**j, path + [j], max_optimal_tours)
