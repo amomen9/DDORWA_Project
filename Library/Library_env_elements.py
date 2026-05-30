@@ -119,6 +119,47 @@ def generate_random_potential_uncertainty_matrix(
     return unc_matrix
 
 
+def generate_random_inclusion_matrix(n, n_uncertain_routes, symmetric=True, seed=None):
+    """Generate a uniform random n x n uncertainty inclusion matrix of 0s and 1s.
+
+    The diagonal is always 0. If symmetric, exactly n_uncertain_routes 1s appear
+    above the diagonal and the same count below (mirrored). If not symmetric,
+    exactly n_uncertain_routes 1s appear across all off-diagonal cells.
+    """
+    if seed is not None:
+        random.seed(seed)
+    else:
+        random.seed()
+
+    uncertainty_inclusion_matrix = [[0] * n for _ in range(n)]
+
+    if symmetric:
+        # Cells strictly above the diagonal; mirror each chosen cell below.
+        upper_cells = [(i, j) for i in range(n) for j in range(i + 1, n)]
+        if n_uncertain_routes > len(upper_cells):
+            raise ValueError(
+                f"n_uncertain_routes={n_uncertain_routes} exceeds the number of "
+                f"available upper-triangular routes ({len(upper_cells)}) for n={n}."
+            )
+        for i, j in random.sample(upper_cells, n_uncertain_routes):
+            uncertainty_inclusion_matrix[i][j] = 1
+            uncertainty_inclusion_matrix[j][i] = 1
+    else:
+        # All off-diagonal cells (diagonal stays 0).
+        off_diagonal_cells = [
+            (i, j) for i in range(n) for j in range(n) if i != j
+        ]
+        if n_uncertain_routes > len(off_diagonal_cells):
+            raise ValueError(
+                f"n_uncertain_routes={n_uncertain_routes} exceeds the number of "
+                f"available off-diagonal routes ({len(off_diagonal_cells)}) for n={n}."
+            )
+        for i, j in random.sample(off_diagonal_cells, n_uncertain_routes):
+            uncertainty_inclusion_matrix[i][j] = 1
+
+    return uncertainty_inclusion_matrix
+
+
 def generate_dynamic_noise_matrix(
     potential_uncertainty_matrix,
     min_uncertainty=0.0,
