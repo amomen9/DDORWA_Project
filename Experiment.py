@@ -16,7 +16,8 @@ import numpy as np
 
 from Library.Library_experiments import run_selected_experiments
 from Environment import TSPEnvironment
-from Library.Library_env_elements import generate_random_duration_matrix
+from Library.Library_env_elements import inclusion_matrix_to_uncertain_routes
+from Library.Helper_excel import load_sample_matrices
 from TSP_solve_classic_DP import (
     _build_route_equivalency_rows,
     _format_route_equivalency_table,
@@ -30,22 +31,32 @@ if _reconfigure is not None:
     _reconfigure(encoding="utf-8")
 
 
-
-
 def Test_TSP(input=None):
     """A2C / SAC / PPO training on some TSP matrices from ``Test_TSP``."""
-    n_cities = 20
+    # Trio selection used when ``input`` is None (matrices are loaded from disk).
+    #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
+    #   sample_data_dimension -> matrix size to load; mandatory when input is None.
+    sample_data_id = None
+    sample_data_dimension = 5
+
+    # Resolve the matrices: a provided ``input`` overrides the on-disk trio.
+    if input is None:
+        if sample_data_dimension is None:
+            raise ValueError(
+                "sample_data_dimension is mandatory when input is None."
+            )
+        input = load_sample_matrices(sample_data_dimension, file_id=sample_data_id)
+
+    duration_matrix = input["duration_matrix"]
+    potential_uncertainty_matrix = input["potential_uncertainty_matrix"]
+    uncertain_routes = inclusion_matrix_to_uncertain_routes(
+        input["uncertainty_inclusion_matrix"]
+    )
+
     env = TSPEnvironment(
-        n_cities=n_cities,
-        duration_matrix=generate_random_duration_matrix(
-            n=n_cities,
-            min_durn=n_cities // 2,
-            max_durn=n_cities * 5,
-            symmetric=True,
-            seed=None,
-        ),
-        potential_uncertainty_matrix=None,
-        uncertain_routes=[(1, 2), (1, 3), (1, 4)],
+        duration_matrix=duration_matrix,
+        potential_uncertainty_matrix=potential_uncertainty_matrix,
+        uncertain_routes=uncertain_routes,
         uncertainty_scale=0.0,
         uncertainty_symmetric=True,
         initialize_dp_table=True,
@@ -297,23 +308,25 @@ def Test_TSP(input=None):
 if __name__ == "__main__":
     input = {
         "duration_matrix": [
-            [0, 10, 12, 19, 8],
-            [10, 0, 5, 7, 11],
-            [12, 5, 0, 9, 7],
-            [19, 7, 9, 0, 3],
-            [8, 11, 7, 3, 0],
+            [0, 10, 12, 19],
+            [10, 0, 5, 7],
+            [12, 5, 0, 9],
+            [19, 7, 9, 0],
         ],
         "potential_uncertainty_matrix": [
-            [0, 2.0, 4.6, 9.0, 2.7],
-            [3.1, 0, 6.0, 1.3, 6.0],
-            [2.5, 4.8, 0, 3.2, 1.9],
-            [9.0, 6.4, 2.1, 0, 4.3],
-            [5.1, 3.0, 1.8, 8.4, 0],
+            [0, 2.0, 4.6, 9.0],
+            [3.1, 0, 6.0, 1.3],
+            [2.5, 4.8, 0, 3.2],
+            [9.0, 6.4, 2.1, 0],
         ],
-        "uncertain_routes": [(1, 2), (1, 3), (1, 4)],        
-        "uncertainty_symmetric": True,
+        "uncertainty_inclusion_matrix": [
+            [0, 1, 0, 1],
+            [1, 0, 1, 0],
+            [0, 1, 0, 1],
+            [1, 0, 1, 0],
+        ],
     }
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
-    
-    Test_TSP()  # give input of matrices and config above to the function to solve the problem with this input, 
-                # or leave it empty to use randomly generated data in Test_TSP()
+
+    Test_TSP(input)  # give input of the 3 matrices above to solve the problem with this input,
+                     # or pass None to load the trio (by id/dimension) from disk in Test_TSP()

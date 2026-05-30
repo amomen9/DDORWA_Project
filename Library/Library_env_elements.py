@@ -160,6 +160,20 @@ def generate_random_inclusion_matrix(n, n_uncertain_routes, symmetric=True, seed
     return uncertainty_inclusion_matrix
 
 
+def inclusion_matrix_to_uncertain_routes(uncertainty_inclusion_matrix):
+    """Convert an inclusion matrix into a 1-indexed ``uncertain_routes`` list.
+
+    Each cell (i, j) holding a truthy value yields the route (i + 1, j + 1),
+    matching the 1-indexed city convention used by the environment.
+    """
+    routes = []
+    for i, row in enumerate(uncertainty_inclusion_matrix):
+        for j, value in enumerate(row):
+            if value:
+                routes.append((i + 1, j + 1))
+    return routes
+
+
 def generate_dynamic_noise_matrix(
     potential_uncertainty_matrix,
     min_uncertainty=0.0,

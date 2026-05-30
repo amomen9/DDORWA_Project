@@ -29,7 +29,9 @@ Benchmark loader              - _load_benchmark_curve.
 import os
 import ast
 import glob
+import random
 from copy import copy
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, cast
 
@@ -43,6 +45,11 @@ from .Helper_legend import (
     _format_legend_label,
     _format_legend_value,
     _resolve_legend_flags,
+)
+from .Library_env_elements import (
+    generate_random_duration_matrix,
+    generate_random_potential_uncertainty_matrix,
+    generate_random_inclusion_matrix,
 )
 
 
@@ -1068,3 +1075,198 @@ def _load_benchmark_curve(
     env_steps = env_steps[in_horizon]
     returns = returns[in_horizon]
     return env_steps.astype(np.int32), returns
+
+
+# ── Sample-data matrix workbooks ──────────────────────────────────────────────
+# A "trio" is the three workbooks produced by one sample-data generation run:
+#   <prefix>__<timestamp>__<id>.xlsx, with one matrix per sheet (sheet name =
+# matrix dimension). The three files share a timestamp and a unique 3-digit id.
+
+SAMPLE_DATA_DIR = os.path.join("data sheets", "sample data")
+
+SAMPLE_DURATION_PREFIX = "duration_matrix"
+SAMPLE_UNCERTAINTY_PREFIX = "potential_uncertainty_matrix"
+SAMPLE_INCLUSION_PREFIX = "uncertainty_inclusion_matrix"
+
+_SAMPLE_MATRIX_PREFIXES = (
+    SAMPLE_DURATION_PREFIX,
+    SAMPLE_UNCERTAINTY_PREFIX,
+    SAMPLE_INCLUSION_PREFIX,
+)
+
+
+def _existing_sample_ids(directory: str) -> set[str]:
+    """Return the set of 3-digit ids already present in ``directory``."""
+    ids: set[str] = set()
+    if not os.path.isdir(directory):
+        return ids
+    for name in os.listdir(directory):
+        stem, ext = os.path.splitext(name)
+        if ext.lower() != ".xlsx":
+            continue
+        parts = stem.split("__")
+        if len(parts) == 3 and parts[-1].isdigit() and len(parts[-1]) == 3:
+            ids.add(parts[-1])
+    return ids
+
+
+def _generate_unique_sample_id(directory: str) -> str:
+    """Pick a random unused 3-digit id (100-999) for a new trio."""
+    used = _existing_sample_ids(directory)
+    available = [f"{i:03d}" for i in range(100, 1000) if f"{i:03d}" not in used]
+    if not available:
+        raise RuntimeError(f"No unused 3-digit id remains in '{directory}'.")
+    return random.choice(available)
+
+
+def _write_sample_matrix_workbook(prefix, timestamp, file_id, sheets, directory):
+    """Write one workbook holding a matrix per sheet (sheet name = dimension).
+
+    ``sheets`` maps dimension (int) -> 2D matrix. Sheets are written in
+    ascending order of dimension.
+    """
+    filename = f"{prefix}__{timestamp}__{file_id}.xlsx"
+    filepath = os.path.join(directory, filename)
+    with pd.ExcelWriter(filepath, engine="openpyxl") as writer:
+        for dimension in sorted(sheets.keys()):
+            df = pd.DataFrame(sheets[dimension])
+            df.to_excel(writer, sheet_name=str(dimension), header=False, index=False)
+    return filepath
+
+
+def generate_sample_data(config, directory: str = SAMPLE_DATA_DIR):
+    """Generate one trio of sample-data workbooks from ``config``.
+
+    ``config`` is a dict with a ``"matrices"`` list of group dicts whose keys
+    mirror the arguments of the three matrix generators. The three workbooks
+    share a single timestamp and a unique 3-digit id.
+    """
+    os.makedirs(directory, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    file_id = _generate_unique_sample_id(directory)
+
+    groups = sorted(config["matrices"], key=lambda group: group["dimensions"])
+
+    duration_sheets = {}
+    uncertainty_sheets = {}
+    inclusion_sheets = {}
+
+    for group in groups:
+        n = group["dimensions"]
+
+        duration_matrix = generate_random_duration_matrix(
+            n=n,
+            min_durn=group["min_durn"],
+            max_durn=group["max_durn"],
+            symmetric=group["duration_symmetric"],
+            seed=group["seed"],
+        )
+        potential_uncertainty_matrix = generate_random_potential_uncertainty_matrix(
+            duration_matrix=duration_matrix,
+            min_uncertainty=group["min_uncertainty"],
+            max_uncertainty=group["max_uncertainty"],
+            uncertainty_scale=group["uncertainty_scale"],
+            uncertainty_symmetric=group["uncertainty_symmetric"],
+            seed=group["seed"],
+        )
+        uncertainty_inclusion_matrix = generate_random_inclusion_matrix(
+            n=n,
+            n_uncertain_routes=group["n_uncertain_routes"],
+            symmetric=group["inclusion_symmetric"],
+            seed=group["seed"],
+        )
+
+        duration_sheets[n] = duration_matrix
+        uncertainty_sheets[n] = potential_uncertainty_matrix
+        inclusion_sheets[n] = uncertainty_inclusion_matrix
+
+    duration_path = _write_sample_matrix_workbook(
+        SAMPLE_DURATION_PREFIX, timestamp, file_id, duration_sheets, directory
+    )
+    uncertainty_path = _write_sample_matrix_workbook(
+        SAMPLE_UNCERTAINTY_PREFIX, timestamp, file_id, uncertainty_sheets, directory
+    )
+    inclusion_path = _write_sample_matrix_workbook(
+        SAMPLE_INCLUSION_PREFIX, timestamp, file_id, inclusion_sheets, directory
+    )
+
+    print(f"Generated sample-data trio (id={file_id}, timestamp={timestamp}):")
+    for path in (duration_path, uncertainty_path, inclusion_path):
+        print(f"  {path}")
+
+    return file_id, timestamp
+
+
+def _discover_sample_trios(directory: str) -> dict:
+    """Group sample-data workbooks by 3-digit id.
+
+    Returns {file_id: {"timestamp": str, "files": {prefix: filepath}}}.
+    """
+    trios: dict = {}
+    if not os.path.isdir(directory):
+        return trios
+    for name in os.listdir(directory):
+        stem, ext = os.path.splitext(name)
+        if ext.lower() != ".xlsx":
+            continue
+        parts = stem.split("__")
+        if len(parts) != 3:
+            continue
+        prefix, timestamp, file_id = parts
+        if prefix not in _SAMPLE_MATRIX_PREFIXES:
+            continue
+        if not (file_id.isdigit() and len(file_id) == 3):
+            continue
+        entry = trios.setdefault(file_id, {"timestamp": timestamp, "files": {}})
+        entry["files"][prefix] = os.path.join(directory, name)
+    return trios
+
+
+def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_DIR):
+    """Load the duration / uncertainty / inclusion matrices for one trio.
+
+    ``file_id`` selects the trio by its 3-digit id; when None the latest
+    created (most recent timestamp) complete trio is used. ``dimension``
+    selects which sheet (matrix size) to read. Returns a dict with keys
+    ``duration_matrix``, ``potential_uncertainty_matrix`` and
+    ``uncertainty_inclusion_matrix``.
+    """
+    trios = _discover_sample_trios(directory)
+    complete = {
+        fid: info
+        for fid, info in trios.items()
+        if all(prefix in info["files"] for prefix in _SAMPLE_MATRIX_PREFIXES)
+    }
+    if not complete:
+        raise FileNotFoundError(
+            f"No complete sample-data trio found in '{directory}'. "
+            "Run 'generate sample data.py' first."
+        )
+
+    if file_id is None:
+        def _trio_recency(item):
+            _fid, info = item
+            mtimes = [os.path.getmtime(p) for p in info["files"].values()]
+            return (info["timestamp"], max(mtimes))
+
+        file_id = max(complete.items(), key=_trio_recency)[0]
+    else:
+        file_id = f"{int(file_id):03d}"
+        if file_id not in complete:
+            raise FileNotFoundError(
+                f"No complete sample-data trio with id '{file_id}' in '{directory}'."
+            )
+
+    info = complete[file_id]
+    sheet_name = str(dimension)
+    matrices = {}
+    for prefix in _SAMPLE_MATRIX_PREFIXES:
+        df = pd.read_excel(
+            info["files"][prefix],
+            sheet_name=sheet_name,
+            header=None,
+            engine="openpyxl",
+        )
+        matrices[prefix] = df.values.tolist()
+    return matrices
