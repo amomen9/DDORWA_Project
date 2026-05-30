@@ -1262,11 +1262,16 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
     sheet_name = str(dimension)
     matrices = {}
     for prefix in _SAMPLE_MATRIX_PREFIXES:
+        filepath = info["files"][prefix]
         df = pd.read_excel(
-            info["files"][prefix],
+            filepath,
             sheet_name=sheet_name,
             header=None,
             engine="openpyxl",
         )
         matrices[prefix] = df.values.tolist()
+        print(
+            f"[sample data] Loaded {prefix} (dimension {dimension}, id {file_id}) "
+            f"from '{filepath}'."
+        )
     return matrices

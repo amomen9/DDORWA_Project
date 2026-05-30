@@ -37,7 +37,7 @@ def Test_TSP(input=None):
     #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
     #   sample_data_dimension -> matrix size to load; mandatory when input is None.
     sample_data_id = None
-    sample_data_dimension = 5
+    sample_data_dimension = 10
 
     # Resolve the matrices: a provided ``input`` overrides the on-disk trio.
     if input is None:
@@ -328,5 +328,5 @@ if __name__ == "__main__":
     }
     # print_uncertainty_comparison("Assignment Example (4 cities)", result)
 
-    Test_TSP(input)  # give input of the 3 matrices above to solve the problem with this input,
+    Test_TSP()  # give input of the 3 matrices above to solve the problem with this input,
                      # or pass None to load the trio (by id/dimension) from disk in Test_TSP()
