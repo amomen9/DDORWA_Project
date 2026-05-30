@@ -78,10 +78,25 @@ class TSP_PPO_Agent(TSP_Policy_Based_Agent):
         rewards = kwargs["rewards"]
         next_states = kwargs["next_states"]
         dones = kwargs["dones"]
+        masks = kwargs.get("masks")
 
         states_t = torch.as_tensor(np.array(states), dtype=torch.float32)
         actions_t = torch.as_tensor(np.array(actions), dtype=torch.long)
         next_states_t = torch.as_tensor(np.array(next_states), dtype=torch.float32)
+
+        # Invalid-action mask captured at rollout time (per state). Applying it
+        # to the policy logits here keeps the update distribution identical to
+        # the behaviour distribution in select_action; otherwise the actor can
+        # pile probability on never-trained invalid actions, driving the taken
+        # action's log-prob to -inf and the PPO ratio exp(new-old) to inf -> NaN.
+        masks_t = None
+        if masks is not None:
+            masks_t = torch.stack([torch.as_tensor(m, dtype=torch.bool) for m in masks])
+
+        def _masked_dist(logits):
+            if masks_t is not None:
+                logits = logits.masked_fill(masks_t, -1e9)
+            return torch.distributions.Categorical(logits=logits)
 
         assert self.critic is not None
         assert self.critic_optimizer is not None
@@ -89,8 +104,7 @@ class TSP_PPO_Agent(TSP_Policy_Based_Agent):
         with torch.no_grad():
             values = self.critic(states_t).squeeze(-1)
             next_values = self.critic(next_states_t).squeeze(-1)
-            old_logits = self.actor(states_t)
-            old_dist = torch.distributions.Categorical(logits=old_logits)
+            old_dist = _masked_dist(self.actor(states_t))
             old_log_probs = old_dist.log_prob(actions_t)
 
         advantages, returns = self.compute_gae(rewards, dones, values, next_values)
@@ -103,8 +117,7 @@ class TSP_PPO_Agent(TSP_Policy_Based_Agent):
                 advantages = (advantages - advantages.mean()) / (adv_std + 1e-8)
 
         for _ in range(self.n_epochs):
-            logits = self.actor(states_t)
-            dist = torch.distributions.Categorical(logits=logits)
+            dist = _masked_dist(self.actor(states_t))
             new_log_probs = dist.log_prob(actions_t)
             entropy = dist.entropy().mean()
 

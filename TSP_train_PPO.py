@@ -58,11 +58,16 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
 
     try:
         while global_step < n_timesteps:
-            states, actions, rewards, next_states, dones = [], [], [], [], []
+            states, actions, rewards, next_states, dones, masks = [], [], [], [], [], []
             state, _ = env.reset()
             episode_done = False
 
             for _ in range(truncation_step):
+                # Capture the invalid-action mask for THIS state (env is still at
+                # `state` until env.step below) so the PPO update can mask the
+                # policy distribution exactly as select_action does. Without this
+                # the importance ratio explodes to inf -> NaN actor weights.
+                mask = agent._get_invalid_action_mask()
                 action, _ = agent.select_action(state)
                 next_state, reward, terminated, truncated, _ = env.step(action)
                 episode_done = bool(terminated) or bool(truncated)
@@ -72,6 +77,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                 rewards.append(float(reward))
                 next_states.append(next_state)
                 dones.append(episode_done)
+                masks.append(mask)
 
                 state = next_state
                 global_step += 1
@@ -91,6 +97,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                         rewards=rewards,
                         next_states=next_states,
                         dones=dones,
+                        masks=masks,
                     )
 
                 if episode_done or global_step >= n_timesteps:
@@ -103,6 +110,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                     rewards=rewards,
                     next_states=next_states,
                     dones=dones,
+                    masks=masks,
                 )
             if states:
                 last_episode_return = float(sum(rewards))

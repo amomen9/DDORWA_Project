@@ -125,7 +125,7 @@ def _run_pending_parallel(
                         desc=f"{m} Rep {reps_text}/{n_repetitions}{suffix}",
                         unit="step",
                         position=physical_position,
-                        leave=False,
+                        leave=True,
                         dynamic_ncols=True,
                         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
                     )
