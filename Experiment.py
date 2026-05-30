@@ -111,7 +111,7 @@ def Test_TSP(input=None):
         "TSP_Worst_Cost": worst_cost,
         "use_existing_disk_data": True,
         "Environment": dp_env,
-        "n_timesteps": 2e6,
+        "n_timesteps": 2e5,
         "max_episode_length": dp_env.n_cities + 1,
         "base_seed": 42,
         "eval_interval": 250,
@@ -147,6 +147,37 @@ def Test_TSP(input=None):
         },
     }
 
+
+    ppo_config = {
+        "gamma": [0.99],                    # list of discount factors to sweep
+        "actor_lr": [3e-4],                 # actor learning rate(s) to sweep
+        "actor_hidden_nn": [[128, 128]],    # actor NN architectures to sweep
+        "critic_lr": [1e-2],                # 4e-3 # critic learning rate(s) to sweep
+        "critic_hidden_nn": [[512, 512]],   # 256  # critic NN architectures to sweep
+        "FULL_EPISODE_UPDATES": [True],
+        "gae_lambda": [0.96],               # 0.96 # GAE lambda parameter which controls the bias-variance trade-off of the Generalized Advantage Estimation (GAE). Default: 0.95. Set to 1.0 to disable GAE and use regular advantage estimation.
+        "clip_epsilon": [0.8],              # 0.1  # PPO clipping epsilon which controls the clipping range for the probability ratio in the PPO surrogate objective. Default: 0.2.
+        "n_epochs": [1],                    # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
+        "entropy_coef": [0.1],      
+        "value_coef": [0.5],                
+        "rollout_steps": [512],             # 1024 # of env steps per rollout (PPO buffer size) which controls how many steps of data we collect in each rollout before we perform policy updates. Default: 2048. Set to a large number (e.g., 1e6) to skip rollout length trials and effectively use the entire episode as one rollout.
+        "legend_parameters": {
+            "gamma": [r"γ:", True],
+            "actor_lr": [r"A-α:", True],
+            "critic_lr": [r"C-β:", False],
+            "actor_hidden_nn": [r"A-NN:", True],
+            "critic_hidden_nn": [r"C-NN", False],
+            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
+            "gae_lambda": [r"$λ_{GAE}$:", True],
+            "clip_epsilon": [r"ε:", False],
+            "n_epochs": [r"epc:", False],
+            "entropy_coef": [r"ent:", False],
+            "value_coef": [r"val:", False],
+            "rollout_steps": [r"roll:", False],
+        },
+    }
+
+
     sac_config = {
         "gamma": [0.99],
         "actor_lr": [3e-4],
@@ -176,32 +207,6 @@ def Test_TSP(input=None):
         },
     }
 
-    ppo_config = {
-        "gamma": [0.99],
-        "actor_lr": [3e-4],
-        "actor_hidden_nn": [[64, 64]],
-        "critic_lr": [1e-3],
-        "critic_hidden_nn": [[128, 128]],
-        "FULL_EPISODE_UPDATES": [True],
-        "gae_lambda": [0.95],
-        "clip_epsilon": [0.2],
-        "n_epochs": [4],
-        "entropy_coef": [0.01],
-        "value_coef": [0.5],
-        "legend_parameters": {
-            "gamma": [r"γ:", True],
-            "actor_lr": [r"A-α:", True],
-            "critic_lr": [r"C-β:", False],
-            "actor_hidden_nn": [r"A-NN:", True],
-            "critic_hidden_nn": [r"C-NN", False],
-            "FULL_EPISODE_UPDATES": [r"Full-Ep:", True],
-            "gae_lambda": [r"$λ_{GAE}$:", True],
-            "clip_epsilon": [r"ε:", False],
-            "n_epochs": [r"epc:", False],
-            "entropy_coef": [r"ent:", False],
-            "value_coef": [r"val:", False],
-        },
-    }
 
     os.environ["MIN_UNUSED_CPU_CORES"] = str(int(global_config.get("MIN_UNUSED_CPU_CORES", 2)))
 

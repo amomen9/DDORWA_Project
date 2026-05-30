@@ -641,6 +641,7 @@ def _run_single_repetition(
     entropy_coef=0.01,
     value_coef=0.5,
     full_episode_updates=True,
+    rollout_steps=None,
     checkpoint_suffix=None,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor)."""
@@ -713,6 +714,7 @@ def _run_single_repetition(
             shared_step_counter=shared_step_counter,
             reseed_noise_seed=run_seed,
             full_episode_updates=full_episode_updates,
+            rollout_steps=rollout_steps,
         )
     elif policy_based_method == "sac":
         from TSP_SAC_Agent import TSP_SAC_Agent

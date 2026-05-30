@@ -11,16 +11,22 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                 shared_step_counter=None,
                 eval_n_episodes=1,
                 reseed_noise_seed=None,
-                full_episode_updates=True):
+                full_episode_updates=True,
+                rollout_steps=None):
     """PPO step-based training loop for the TSP DP_Table environment.
 
     Episodes terminate when all cities are visited.
 
     full_episode_updates=True: one PPO update (clipped surrogate + GAE) is
-    performed at the end of each episode on the full trajectory.
-    full_episode_updates=False: a PPO update is performed after every env
-    step on the trajectory accumulated so far in the current episode (GAE
-    bootstraps the non-terminal tail via the critic).
+    performed at the end of each episode on the full trajectory; ``rollout_steps``
+    is ignored (the whole episode is a single rollout).
+    full_episode_updates=False: transitions are collected into a rollout buffer
+    and a PPO update is performed every ``rollout_steps`` env steps, after which
+    the buffer is cleared and a fresh rollout begins. GAE bootstraps the
+    non-terminal tail of each buffer via the critic. Any partial buffer left at
+    an episode boundary is flushed with a final update. Setting ``rollout_steps``
+    to a large value (>= episode length) therefore reduces to one update per
+    episode, i.e. the entire episode as a single rollout.
 
     eval_returns are recorded as GREEEDY evaluation returns (argmax policy),
     not the last sampled training episode return (which can be much noisier
@@ -31,6 +37,13 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
 
     if truncation_step is None:
         truncation_step = int(env.n + 1)
+
+    # Rollout buffer size (PPO). None/<=0 means "never flush mid-episode", so a
+    # bounded rollout collapses to a whole-episode rollout flushed at the boundary.
+    if rollout_steps is None or int(rollout_steps) <= 0:
+        rollout_steps = int(n_timesteps) + 1
+    else:
+        rollout_steps = int(rollout_steps)
 
     data_count = math.ceil(n_timesteps / eval_interval)
     eval_returns = np.empty(data_count, dtype=np.float32)
@@ -61,6 +74,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
             states, actions, rewards, next_states, dones, masks = [], [], [], [], [], []
             state, _ = env.reset()
             episode_done = False
+            episode_return = 0.0
 
             for _ in range(truncation_step):
                 # Capture the invalid-action mask for THIS state (env is still at
@@ -81,6 +95,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
 
                 state = next_state
                 global_step += 1
+                episode_return += float(reward)
 
                 if (global_step - last_progress_update) >= 512 or global_step >= n_timesteps:
                     if pbar is not None:
@@ -89,8 +104,10 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                         shared_step_counter.value = min(global_step, n_timesteps)
                     last_progress_update = global_step
 
-                if not full_episode_updates and states:
-                    # Step-based update on the trajectory accumulated so far.
+                if not full_episode_updates and len(states) >= rollout_steps:
+                    # Rollout buffer is full: update on this fixed-length rollout
+                    # (GAE bootstraps the non-terminal tail via the critic) and
+                    # start a fresh rollout.
                     agent.update(
                         states=states,
                         actions=actions,
@@ -99,11 +116,16 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                         dones=dones,
                         masks=masks,
                     )
+                    states, actions, rewards, next_states, dones, masks = [], [], [], [], [], []
 
                 if episode_done or global_step >= n_timesteps:
                     break
 
-            if full_episode_updates and states:
+            # Flush the trajectory at the episode boundary. For full-episode
+            # updates this is the single whole-episode rollout; for fixed-length
+            # rollouts it is the terminal partial buffer (empty if the last step
+            # exactly filled the buffer above).
+            if states:
                 agent.update(
                     states=states,
                     actions=actions,
@@ -112,10 +134,10 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                     dones=dones,
                     masks=masks,
                 )
-            if states:
-                last_episode_return = float(sum(rewards))
-                if pbar is not None:
-                    pbar.set_postfix_str(f"episode_return={last_episode_return:.2f}", refresh=False)
+
+            last_episode_return = episode_return
+            if pbar is not None:
+                pbar.set_postfix_str(f"episode_return={last_episode_return:.2f}", refresh=False)
 
             # Record GREEDY evaluation at episode boundary times
             while eval_write_idx < data_count and global_step >= next_eval_step:

@@ -137,6 +137,7 @@ def _build_ppo_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
     n_epochs_sweep = np.atleast_1d(np.asarray(cfg.get("n_epochs", np.array([4])), dtype=np.int32))
     entropy_coefs = np.atleast_1d(np.asarray(cfg.get("entropy_coef", np.array([0.01])), dtype=np.float32))
     value_coefs = np.atleast_1d(np.asarray(cfg.get("value_coef", np.array([0.5])), dtype=np.float32))
+    rollout_steps_sweep = np.atleast_1d(np.asarray(cfg.get("rollout_steps", np.array([2048])), dtype=np.int64))
     full_episode_updates_sweep = np.atleast_1d(np.asarray(cfg.get("FULL_EPISODE_UPDATES", np.array([True]))))
 
     setting_jobs = []
@@ -162,63 +163,68 @@ def _build_ppo_jobs(*, algo_config, n_repetitions, n_timesteps, eval_interval,
                                             val_coef_val = float(val_coef_val)
                                             for full_ep_val in full_episode_updates_sweep:
                                                 full_ep_bool = bool(full_ep_val)
-                                                iter_cfg = {
-                                                    **cfg,
-                                                    "gamma": gamma_val,
-                                                    "actor_lr": actor_lr_val,
-                                                    "actor_hidden_nn": actor_nn,
-                                                    "critic_lr": critic_lr_val,
-                                                    "critic_hidden_nn": critic_nn,
-                                                    "gae_lambda": gae_lambda_val,
-                                                    "clip_epsilon": clip_eps_val,
-                                                    "n_epochs": n_epochs_val,
-                                                    "entropy_coef": ent_coef_val,
-                                                    "value_coef": val_coef_val,
-                                                    "FULL_EPISODE_UPDATES": full_ep_bool,
-                                                }
-                                                label_parts = ["PPO"] + _build_legend_parts(legend, iter_cfg)
-                                                curve_label = ", ".join(label_parts)
-                                                setting_jobs.append({
-                                                    "curve_label": curve_label,
-                                                    "method": "ppo",
-                                                    "kwargs": dict(
-                                                        method="ppo",
-                                                        n_repetitions=n_repetitions,
-                                                        n_timesteps=n_timesteps,
-                                                        eval_interval=eval_interval,
-                                                        max_episode_length=max_episode_length,
-                                                        actor_lr=actor_lr_val,
-                                                        critic_lr=critic_lr_val,
-                                                        gamma=gamma_val,
-                                                        actor_hidden_nn=actor_nn,
-                                                        critic_hidden_nn=critic_nn,
-                                                        gae_lambda=gae_lambda_val,
-                                                        clip_epsilon=clip_eps_val,
-                                                        n_epochs=n_epochs_val,
-                                                        entropy_coef=ent_coef_val,
-                                                        value_coef=val_coef_val,
-                                                        full_episode_updates=full_ep_bool,
-                                                        base_seed=base_seed,
-                                                        plot_smoothing_window=1,
-                                                    ),
-                                                    "hyperparams": {
-                                                        "n_repetitions": n_repetitions,
-                                                        "n_timesteps": n_timesteps,
-                                                        "eval_interval": eval_interval,
-                                                        "max_episode_length": max_episode_length,
-                                                        "actor_lr": actor_lr_val,
-                                                        "critic_lr": critic_lr_val,
+                                                for rollout_steps_val in rollout_steps_sweep:
+                                                    rollout_steps_val = int(rollout_steps_val)
+                                                    iter_cfg = {
+                                                        **cfg,
                                                         "gamma": gamma_val,
-                                                        "actor_hidden_nn": str(actor_nn.tolist()),
-                                                        "critic_hidden_nn": str(critic_nn.tolist()),
+                                                        "actor_lr": actor_lr_val,
+                                                        "actor_hidden_nn": actor_nn,
+                                                        "critic_lr": critic_lr_val,
+                                                        "critic_hidden_nn": critic_nn,
                                                         "gae_lambda": gae_lambda_val,
                                                         "clip_epsilon": clip_eps_val,
                                                         "n_epochs": n_epochs_val,
                                                         "entropy_coef": ent_coef_val,
                                                         "value_coef": val_coef_val,
+                                                        "rollout_steps": rollout_steps_val,
                                                         "FULL_EPISODE_UPDATES": full_ep_bool,
-                                                    },
-                                                })
+                                                    }
+                                                    label_parts = ["PPO"] + _build_legend_parts(legend, iter_cfg)
+                                                    curve_label = ", ".join(label_parts)
+                                                    setting_jobs.append({
+                                                        "curve_label": curve_label,
+                                                        "method": "ppo",
+                                                        "kwargs": dict(
+                                                            method="ppo",
+                                                            n_repetitions=n_repetitions,
+                                                            n_timesteps=n_timesteps,
+                                                            eval_interval=eval_interval,
+                                                            max_episode_length=max_episode_length,
+                                                            actor_lr=actor_lr_val,
+                                                            critic_lr=critic_lr_val,
+                                                            gamma=gamma_val,
+                                                            actor_hidden_nn=actor_nn,
+                                                            critic_hidden_nn=critic_nn,
+                                                            gae_lambda=gae_lambda_val,
+                                                            clip_epsilon=clip_eps_val,
+                                                            n_epochs=n_epochs_val,
+                                                            entropy_coef=ent_coef_val,
+                                                            value_coef=val_coef_val,
+                                                            full_episode_updates=full_ep_bool,
+                                                            rollout_steps=rollout_steps_val,
+                                                            base_seed=base_seed,
+                                                            plot_smoothing_window=1,
+                                                        ),
+                                                        "hyperparams": {
+                                                            "n_repetitions": n_repetitions,
+                                                            "n_timesteps": n_timesteps,
+                                                            "eval_interval": eval_interval,
+                                                            "max_episode_length": max_episode_length,
+                                                            "actor_lr": actor_lr_val,
+                                                            "critic_lr": critic_lr_val,
+                                                            "gamma": gamma_val,
+                                                            "actor_hidden_nn": str(actor_nn.tolist()),
+                                                            "critic_hidden_nn": str(critic_nn.tolist()),
+                                                            "gae_lambda": gae_lambda_val,
+                                                            "clip_epsilon": clip_eps_val,
+                                                            "n_epochs": n_epochs_val,
+                                                            "entropy_coef": ent_coef_val,
+                                                            "value_coef": val_coef_val,
+                                                            "rollout_steps": rollout_steps_val,
+                                                            "FULL_EPISODE_UPDATES": full_ep_bool,
+                                                        },
+                                                    })
     return setting_jobs
 
 

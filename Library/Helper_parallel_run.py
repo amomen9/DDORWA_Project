@@ -86,6 +86,7 @@ def _run_pending_parallel(
                         entropy_coef=float(kw.get("entropy_coef", 0.01)),
                         value_coef=float(kw.get("value_coef", 0.5)),
                         full_episode_updates=bool(kw.get("full_episode_updates", True)),
+                        rollout_steps=int(kw.get("rollout_steps", 2048)),
                         checkpoint_suffix=f"S{sp + 1}",
                     )
                     futures[future] = (sp, r)
