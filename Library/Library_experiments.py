@@ -59,6 +59,15 @@ def run_selected_experiments(
     curve_shaded_area_opacity = gc.get("curve_shaded_area_opacity", 0.05)
     plot_trim_margin = float(gc.get("plot_trim_margin", 5.0))
     use_existing_disk_data = gc.get("use_existing_disk_data", True)
+    # Checkpoint reuse / continuation (imported from the CartPole fork). When
+    # 'use_saved_disk_networks_checkpoints' is True each repetition loads a
+    # matching saved actor/critic from disk and *continues* training from it,
+    # accumulating the timestep counter in the sidecar. 'skip_selection_
+    # hyperparameter_match' relaxes the exact-metadata match to "largest
+    # n_timesteps among architecture/n_actions-compatible candidates", which is
+    # the mode to use for repeated continuation runs.
+    use_saved_disk_networks_checkpoints = bool(gc.get("use_saved_disk_networks_checkpoints", False))
+    skip_selection_hyperparameter_match = bool(gc.get("skip_selection_hyperparameter_match", False))
     format_sheets = bool(gc.get("format_sheets", False))
     formatted_sheets = bool(gc.get("formatted_sheets", False))
     n_timesteps = int(gc.get("n_timesteps", 100000))
@@ -333,6 +342,19 @@ def run_selected_experiments(
         for global_idx, job in pending_settings:
             print(f"Setting {global_idx + 1}/{len(all_setting_jobs)}: {job['curve_label']}")
         print()
+        # Up-front report of which network checkpoints the workers will load
+        # (emitted before the pool starts so the lines are not interleaved with
+        # the child processes' tqdm bars). Ported from the CartPole fork.
+        if use_saved_disk_networks_checkpoints:
+            _report_checkpoint_loads(
+                pending_settings=pending_settings,
+                env=env,
+                n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                max_episode_length=max_episode_length,
+                skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+            )
         _run_pending_parallel(
             env=env,
             pending_settings=pending_settings,
@@ -342,6 +364,8 @@ def run_selected_experiments(
             max_episode_length=max_episode_length,
             base_seed=base_seed,
             setting_results=setting_results,
+            use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+            skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
         )
 
     for algo_upper in algos_needing_save:
@@ -545,7 +569,11 @@ def run_selected_experiments(
 
     plot_filename_tag = "-".join(e.upper() for e in experiments)
 
-    plots_dir = "plots"
+    # In checkpoint-reuse / continuation mode, learning-curve figures and the
+    # returns-summary artifacts go under "Trial Continuation Analysis" instead
+    # of "plots" (ported from the CartPole fork) so continued-run diagnostics
+    # are kept separate from from-scratch results.
+    plots_dir = "Trial Continuation Analysis" if use_saved_disk_networks_checkpoints else "plots"
     os.makedirs(plots_dir, exist_ok=True)
     existing_plot_files = {
         f for f in os.listdir(plots_dir)
@@ -563,7 +591,7 @@ def run_selected_experiments(
 
     saved_window_to_filename: dict[int, str] = {}
     for pc, filename in plot_entries:
-        actual_path = pc["plot"].save(filename)
+        actual_path = pc["plot"].save(filename, out_dir=plots_dir)
         saved_window_to_filename[int(pc["window"])] = os.path.basename(actual_path)
         try:
             plt.close(pc["plot"].fig)
@@ -606,11 +634,151 @@ def run_selected_experiments(
     if curve_plot or animation_plot or combined_created:
         plt.show(block=show_curve_plots)
 
+    # ── Trial Continuation Analysis: returns summary table (ported feature) ──
+    try:
+        from .Library_continuation_analysis import build_returns_summary_table
+
+        build_returns_summary_table(
+            algo_jobs=algo_jobs,
+            algo_job_offsets=algo_job_offsets,
+            setting_results=setting_results,
+            n_repetitions=n_repetitions,
+            last_fraction=0.1,
+            output_dir="Trial Continuation Analysis",
+            use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+        )
+    except Exception as exc:
+        print(f"[summary] Failed to build returns summary table: {exc}")
+
     total_time = (time.perf_counter() - start_time) / 60.0
     with open("output.log", "w", encoding="utf-8") as f:
         f.write(f"Total execution time: {total_time:.3f} minutes\n")
     print(f"\nExperiment finished in {total_time:.3f} minutes.")
     return stochastic_duration_matrix_mean
+
+
+_CKPT_ALGO_DIR = {"a2c": "A2C", "sac": "SAC", "ppo": "PPO"}
+
+
+def _build_pg_checkpoint_metadata(
+    *,
+    component,
+    policy_based_method,
+    actor_hidden_nn,
+    critic_hidden_nn,
+    actor_lr,
+    critic_lr,
+    gamma,
+    n_actions,
+    max_episode_length,
+    eval_interval,
+    n_timesteps,
+    use_saved_disk_networks_checkpoints,
+    gae_lambda=None,
+    clip_epsilon=None,
+    n_epochs=None,
+    entropy_coef=None,
+    value_coef=None,
+    rollout_steps=None,
+    TN_step=None,
+):
+    """Build the sidecar metadata dict for an actor/critic checkpoint.
+
+    Shared by the worker (which writes it) and the up-front load report (which
+    matches against it) so both stay in lock-step. ``n_actions`` is the strict
+    field: it encodes the TSP instance size and is what makes a checkpoint
+    weight-compatible with the current environment.
+    """
+    md = {
+        "algo_type": str(policy_based_method).upper(),
+        "component": component,
+        "actor_hidden_nn": np.asarray(actor_hidden_nn, dtype=np.int32).tolist(),
+        "actor_lr": float(actor_lr),
+        "gamma": float(gamma),
+        "n_actions": int(n_actions),
+        "max_episode_length": int(max_episode_length),
+        "eval_interval": int(eval_interval),
+        "n_timesteps": int(n_timesteps),
+        "use_saved_disk_networks_checkpoints": bool(use_saved_disk_networks_checkpoints),
+    }
+    if component == "Critic" or str(policy_based_method).lower() in ("a2c", "sac", "ppo"):
+        md["critic_hidden_nn"] = np.asarray(critic_hidden_nn, dtype=np.int32).tolist()
+        md["critic_lr"] = float(critic_lr)
+    if str(policy_based_method).lower() == "ppo":
+        md.update({
+            "gae_lambda": float(gae_lambda),
+            "clip_epsilon": float(clip_epsilon),
+            "n_epochs": int(n_epochs),
+            "entropy_coef": float(entropy_coef),
+            "value_coef": float(value_coef),
+            "rollout_steps": int(rollout_steps) if rollout_steps is not None else None,
+        })
+    else:
+        md["TN_step"] = int(TN_step) if TN_step is not None else None
+    return md
+
+
+def _report_checkpoint_loads(
+    *,
+    pending_settings,
+    env,
+    n_repetitions,
+    n_timesteps,
+    eval_interval,
+    max_episode_length,
+    skip_selection_hyperparameter_match,
+):
+    """Print which actor checkpoints each (setting, rep) worker will load."""
+    from Checkpointing import (
+        tsp_actor_checkpoint_path,
+        resolve_matching_checkpoint_path,
+    )
+
+    n_actions = int(getattr(env, "n_actions"))
+    print("Checkpoint reuse enabled - resolving saved networks to continue from:")
+    for sp, (_global_idx, job) in enumerate(pending_settings):
+        method = str(job["method"]).lower()
+        algo_dir = _CKPT_ALGO_DIR.get(method)
+        if algo_dir is None:
+            continue
+        kw = dict(job["kwargs"])
+        suffix = f"S{sp + 1}"
+        for r in range(n_repetitions):
+            actor_ck = tsp_actor_checkpoint_path(
+                algo_type=algo_dir, rep_index=r, checkpoint_suffix=suffix
+            )
+            actor_md = _build_pg_checkpoint_metadata(
+                component="Actor",
+                policy_based_method=method,
+                actor_hidden_nn=kw["actor_hidden_nn"],
+                critic_hidden_nn=kw.get("critic_hidden_nn", np.array([64, 64])),
+                actor_lr=kw["actor_lr"],
+                critic_lr=kw.get("critic_lr", 0.001),
+                gamma=kw["gamma"],
+                n_actions=n_actions,
+                max_episode_length=max_episode_length,
+                eval_interval=eval_interval,
+                n_timesteps=n_timesteps,
+                use_saved_disk_networks_checkpoints=True,
+                gae_lambda=kw.get("gae_lambda"),
+                clip_epsilon=kw.get("clip_epsilon"),
+                n_epochs=kw.get("n_epochs"),
+                entropy_coef=kw.get("entropy_coef"),
+                value_coef=kw.get("value_coef"),
+                rollout_steps=kw.get("rollout_steps"),
+                TN_step=kw.get("TN_step"),
+            )
+            resolved = resolve_matching_checkpoint_path(
+                checkpoint_path=actor_ck.file_path,
+                metadata=actor_md,
+                skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+            )
+            tag = f"{algo_dir} S{sp + 1} rep{r}"
+            if resolved is not None:
+                print(f"  [{tag}] continue from {os.path.relpath(resolved)}")
+            else:
+                print(f"  [{tag}] no match - training fresh")
+    print()
 
 
 def _run_single_repetition(
@@ -643,6 +811,8 @@ def _run_single_repetition(
     full_episode_updates=True,
     rollout_steps=None,
     checkpoint_suffix=None,
+    use_saved_disk_networks_checkpoints=False,
+    skip_selection_hyperparameter_match=False,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor)."""
 
@@ -657,12 +827,78 @@ def _run_single_repetition(
 
     torch.manual_seed(run_seed)
 
+    # ── Checkpoint reuse / continuation setup (imported from CartPole fork) ──
+    # Resolve the actor/critic checkpoint paths and build their sidecar metadata
+    # up front; the nested loader is invoked right after each agent is created so
+    # training can *continue* from a matching saved network.
+    _ckpt_algo_dir = _CKPT_ALGO_DIR.get(policy_based_method)
+    _n_actions = int(getattr(env, "n_actions"))
+    _actor_ck = _critic_ck = None
+    _actor_md = _critic_md = None
+    actor_loaded_path = actor_loaded_timesteps = None
+    critic_loaded_path = critic_loaded_timesteps = None
+    if _ckpt_algo_dir is not None:
+        from Checkpointing import tsp_actor_checkpoint_path, tsp_critic_checkpoint_path
+
+        _actor_ck = tsp_actor_checkpoint_path(
+            algo_type=_ckpt_algo_dir, rep_index=rep_index, checkpoint_suffix=checkpoint_suffix
+        )
+        _critic_ck = tsp_critic_checkpoint_path(
+            algo_type=_ckpt_algo_dir, rep_index=rep_index, checkpoint_suffix=checkpoint_suffix
+        )
+        _md_common = dict(
+            policy_based_method=policy_based_method,
+            actor_hidden_nn=actor_hidden_nn,
+            critic_hidden_nn=critic_hidden_nn,
+            actor_lr=actor_lr,
+            critic_lr=critic_lr,
+            gamma=gamma,
+            n_actions=_n_actions,
+            max_episode_length=max_episode_length,
+            eval_interval=eval_interval,
+            n_timesteps=n_timesteps,
+            use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+            gae_lambda=gae_lambda,
+            clip_epsilon=clip_epsilon,
+            n_epochs=n_epochs,
+            entropy_coef=entropy_coef,
+            value_coef=value_coef,
+            rollout_steps=rollout_steps,
+            TN_step=TN_step,
+        )
+        _actor_md = _build_pg_checkpoint_metadata(component="Actor", **_md_common)
+        _critic_md = _build_pg_checkpoint_metadata(component="Critic", **_md_common)
+
+    def _load_into_agent(agent):
+        """When reuse is on, load matching saved actor/critic weights into the
+        freshly built agent so the training run continues from them."""
+        nonlocal actor_loaded_path, actor_loaded_timesteps
+        nonlocal critic_loaded_path, critic_loaded_timesteps
+        if not use_saved_disk_networks_checkpoints or _ckpt_algo_dir is None:
+            return
+        from Checkpointing import load_payload_for_continuation
+
+        actor_loaded_path, actor_loaded_timesteps = load_payload_for_continuation(
+            model=agent.actor,
+            checkpoint_path=_actor_ck.file_path,
+            metadata=_actor_md,
+            skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+        )
+        critic = getattr(agent, "critic", None)
+        if isinstance(critic, torch.nn.Module):
+            critic_loaded_path, critic_loaded_timesteps = load_payload_for_continuation(
+                model=critic,
+                checkpoint_path=_critic_ck.file_path,
+                metadata=_critic_md,
+                skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+            )
+
     if policy_based_method == "a2c":
-        from TSP_A2C_Agent import TSP_A2C_Agent
-        from TSP_train_A2C import run_TSP_a2c
+        from A2C_Agent import A2C_Agent
+        from A2C import run_TSP_a2c
 
         env_rep_A2C = copy.deepcopy(env)
-        agent = TSP_A2C_Agent(
+        agent = A2C_Agent(
             env_rep_A2C,
             actor_hidden_nn=actor_hidden_nn,
             critic_hidden_nn=critic_hidden_nn,
@@ -671,6 +907,7 @@ def _run_single_repetition(
             gamma=gamma,
             TN_step=TN_step,
         )
+        _load_into_agent(agent)
         rep_returns, rep_timesteps = run_TSP_a2c(
             agent,
             env_rep_A2C,
@@ -685,8 +922,8 @@ def _run_single_repetition(
             full_episode_updates=full_episode_updates,
         )
     elif policy_based_method == "ppo":
-        from TSP_PPO_Agent import TSP_PPO_Agent
-        from TSP_train_PPO import run_TSP_ppo
+        from PPO_Agent import TSP_PPO_Agent
+        from PPO import run_TSP_ppo
 
         env_rep_PPO = copy.deepcopy(env)
         agent = TSP_PPO_Agent(
@@ -702,6 +939,7 @@ def _run_single_repetition(
             entropy_coef=entropy_coef,
             value_coef=value_coef,
         )
+        _load_into_agent(agent)
         rep_returns, rep_timesteps = run_TSP_ppo(
             agent,
             env_rep_PPO,
@@ -717,8 +955,8 @@ def _run_single_repetition(
             rollout_steps=rollout_steps,
         )
     elif policy_based_method == "sac":
-        from TSP_SAC_Agent import TSP_SAC_Agent
-        from TSP_train_SAC import run_TSP_sac
+        from SAC_Agent import TSP_SAC_Agent
+        from SAC import run_TSP_sac
 
         env_rep_SAC = copy.deepcopy(env)
         agent = TSP_SAC_Agent(
@@ -735,6 +973,7 @@ def _run_single_repetition(
             target_entropy_ratio=target_entropy_ratio,
             tau=tau,
         )
+        _load_into_agent(agent)
         rep_returns, rep_timesteps = run_TSP_sac(
             agent,
             env_rep_SAC,
@@ -751,26 +990,64 @@ def _run_single_repetition(
     else:
         raise ValueError(f"Unknown policy_based_method: {policy_based_method}")
 
-    _algo_ckpt_dir = {
-        "a2c": "A2C",
-        "sac": "SAC",
-        "ppo": "PPO",
-    }.get(policy_based_method)
-    if _algo_ckpt_dir is not None:
-        ckpt_dir = os.path.join("Checkpoints", "TSP", _algo_ckpt_dir)
-        os.makedirs(ckpt_dir, exist_ok=True)
-        suffix = f"_{checkpoint_suffix}" if checkpoint_suffix else ""
-        torch.save(
-            {
-                "state_dict": agent.actor.state_dict(),
-                "actor_hidden_nn": np.asarray(actor_hidden_nn, dtype=np.int32).tolist(),
-                "n_actions": int(getattr(agent, "n_actions", env.n_actions)),
+    # ── Persist the trained network(s) ──────────────────────────────────────
+    # The payload keeps the project's historical dict shape (state_dict +
+    # n_actions + actor_hidden_nn) so Use_Trained_Model can still load it;
+    # a JSON metadata sidecar is written alongside. When reuse is enabled and a
+    # checkpoint was loaded, training continued from it, so we overwrite that
+    # same file and accumulate its timestep counter; otherwise we save in place
+    # (reuse off) or as a fresh non-overwriting file (reuse on, no prior match).
+    if _ckpt_algo_dir is not None:
+        from Checkpointing import save_continuation_or_new, save_payload_in_place
+
+        _n_actions_agent = int(getattr(agent, "n_actions", _n_actions))
+
+        def _payload_for(model, hidden_nn):
+            return {
+                "state_dict": model.state_dict(),
+                "actor_hidden_nn": np.asarray(hidden_nn, dtype=np.int32).tolist(),
+                "n_actions": _n_actions_agent,
                 "run_seed": int(run_seed),
                 "rep_index": int(rep_index),
                 "checkpoint_suffix": checkpoint_suffix,
-            },
-            os.path.join(ckpt_dir, f"actor_rep{rep_index}{suffix}.pt"),
-        )
+            }
+
+        actor_payload = _payload_for(agent.actor, actor_hidden_nn)
+        if use_saved_disk_networks_checkpoints:
+            save_continuation_or_new(
+                payload=actor_payload,
+                checkpoint_path=_actor_ck.file_path,
+                metadata=_actor_md,
+                loaded_path=actor_loaded_path,
+                loaded_timesteps=actor_loaded_timesteps,
+                n_timesteps=n_timesteps,
+            )
+        else:
+            save_payload_in_place(
+                payload=actor_payload,
+                checkpoint_path=_actor_ck.file_path,
+                metadata=_actor_md,
+            )
+
+        critic = getattr(agent, "critic", None)
+        if isinstance(critic, torch.nn.Module):
+            critic_payload = _payload_for(critic, critic_hidden_nn)
+            critic_payload["critic_hidden_nn"] = np.asarray(critic_hidden_nn, dtype=np.int32).tolist()
+            if use_saved_disk_networks_checkpoints:
+                save_continuation_or_new(
+                    payload=critic_payload,
+                    checkpoint_path=_critic_ck.file_path,
+                    metadata=_critic_md,
+                    loaded_path=critic_loaded_path,
+                    loaded_timesteps=critic_loaded_timesteps,
+                    n_timesteps=n_timesteps,
+                )
+            else:
+                save_payload_in_place(
+                    payload=critic_payload,
+                    checkpoint_path=_critic_ck.file_path,
+                    metadata=_critic_md,
+                )
 
     return rep_returns, rep_timesteps
 

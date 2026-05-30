@@ -1,5 +1,5 @@
 """
-TSP_A2C_Agent.py - Advantage Actor-Critic (A2C) agent for TSP.
+A2C_Agent.py - Advantage Actor-Critic (A2C) agent for TSP.
 
 Uses an n-step bootstrapped target for the critic / advantage, mirroring the
 CartPole_PolicyBased A2C agent.
@@ -8,10 +8,10 @@ CartPole_PolicyBased A2C agent.
 import numpy as np
 import torch
 
-from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
+from Policy_Based_Agent import TSP_Policy_Based_Agent
 
 
-class TSP_A2C_Agent(TSP_Policy_Based_Agent):
+class A2C_Agent(TSP_Policy_Based_Agent):
     """A2C with an n-step bootstrap target for TSP."""
 
     def __init__(self, env,

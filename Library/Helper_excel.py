@@ -1241,7 +1241,7 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
     if not complete:
         raise FileNotFoundError(
             f"No complete sample-data trio found in '{directory}'. "
-            "Run 'generate sample data.py' first."
+            "Run 'Generate_Sample_Data.py' first."
         )
 
     if file_id is None:

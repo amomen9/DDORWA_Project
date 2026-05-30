@@ -1,5 +1,5 @@
 """
-TSP_use_trained_model.py - evaluate a trained TSP actor against the three
+Use_Trained_Model.py - evaluate a trained TSP actor against the three
 matrices held by ``StochasticTSPEnvironment``:
 
   1. ``duration_matrix`` (deterministic baseline).
@@ -20,7 +20,7 @@ import torch
 
 from Library.Library_networks import Policy_NN
 from Library.Library_env_elements import format_tour
-from TSP_solve_classic_DP import (
+from Classic_TSP_DP import (
     _format_route_edge_costs,
     _format_scalar_value,
     _tour_cost_value,
@@ -126,7 +126,7 @@ def evaluate_trained_model_on_matrices(
     -------
     (model_rows, model_best_tour, eval_summary)
         ``model_rows`` is a list of 3 dicts (one per matrix) ready to be
-        appended via :func:`TSP_solve_classic_DP._format_route_equivalency_table`.
+        appended via :func:`Classic_TSP_DP._format_route_equivalency_table`.
         ``model_best_tour`` is the tour with lowest cost on
         ``expected_stochastic_duration_matrix`` across the 3 loops (used to
         recompute the *Extra cost* column).

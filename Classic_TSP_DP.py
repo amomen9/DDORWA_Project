@@ -1,5 +1,5 @@
 """
-train_classic_DP.py - classic TSP Dynamic Programming experiment helpers.
+Classic_TSP_DP.py - classic TSP Dynamic Programming experiment helpers.
 
 This file originally had two layers:
 - a single-instance runner
@@ -16,7 +16,7 @@ import contextlib
 
 import numpy as np
 
-from TSP_DP_Agent import TSP_DP_Agent
+from DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from Library.Library_env_elements import format_tour, subsets_of_size
 

@@ -1,5 +1,5 @@
 """
-TSP_DP_Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
+DP_Agent.py - TSP solver using Dynamic Programming (Held-Karp algorithm).
 
 Implements both bottom-up (Section 5.3, Ref: slides 16-17) and
 top-down (Section 5.4, Ref: slides 19-21) approaches.
@@ -7,12 +7,12 @@ Finds ALL optimal tours (up to a configurable limit).
 """
 
 from Library.Library_env_elements import subsets_of_size, format_tour
-from TSP_Base_Agent import TSP_Base_Agent
+from Base_Agent import Base_Agent
 
 _EPS = 1e-9  # tolerance for floating-point cost comparison
 
 
-class TSP_DP_Agent(TSP_Base_Agent):
+class TSP_DP_Agent(Base_Agent):
     """Solves TSP exactly using the Held-Karp DP algorithm."""
 
     def __init__(self, env, scenario_choice="expected"):

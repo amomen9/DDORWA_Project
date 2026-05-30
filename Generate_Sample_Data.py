@@ -1,4 +1,4 @@
-"""generate sample data.py - Generate sample TSP matrix workbooks.
+"""Generate_Sample_Data.py - Generate sample TSP matrix workbooks.
 
 Each run produces a *trio* of Excel workbooks in ``data sheets/sample data``:
     1. duration_matrix              -> generate_random_duration_matrix

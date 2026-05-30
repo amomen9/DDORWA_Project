@@ -574,7 +574,7 @@ class StochasticTSPEnvironment:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
-    # DP memory estimation helpers (moved from TSP_DP_Agent.py)
+    # DP memory estimation helpers (moved from DP_Agent.py)
     # ------------------------------------------------------------------
 
     @staticmethod

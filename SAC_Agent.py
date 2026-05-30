@@ -1,9 +1,9 @@
 """
-TSP_SAC_Agent.py - Soft Actor-Critic (SAC) agent for TSP.
+SAC_Agent.py - Soft Actor-Critic (SAC) agent for TSP.
 
 Discrete-action SAC: two Q-critics (clipped double-Q), entropy-regularized
 categorical actor, and target Q networks. Follows the same template as
-TSP_A2C_Agent: episode-based on-policy trajectory updates over the
+A2C_Agent: episode-based on-policy trajectory updates over the
 DP_Table-backed environment.
 """
 
@@ -12,7 +12,7 @@ import copy
 import numpy as np
 import torch
 
-from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
+from Policy_Based_Agent import TSP_Policy_Based_Agent
 from Library.Library_networks import Value_NN
 
 

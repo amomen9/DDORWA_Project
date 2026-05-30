@@ -176,8 +176,10 @@ class LearningCurvePlot:
     def add_hline(self,height,label):
         self.ax.axhline(height,ls='--',c='k',label=label)
 
-    def save(self,name='test.png'):
-        ''' name: string for filename of saved figure '''
+    def save(self, name='test.png', out_dir="plots"):
+        ''' name: string for filename of saved figure
+            out_dir: directory to save into when ``name`` is not absolute
+                     (e.g. "Trial Continuation Analysis" in checkpoint-reuse mode) '''
         self.ax.legend(
             fontsize=8,
             handlelength=1.2,
@@ -189,8 +191,8 @@ class LearningCurvePlot:
         self.fig.tight_layout(rect=(0, 0, 1, 0.90))
         output_path = name
         if not os.path.isabs(name):
-            os.makedirs("plots", exist_ok=True)
-            output_path = os.path.join("plots", os.path.basename(name))
+            os.makedirs(out_dir, exist_ok=True)
+            output_path = os.path.join(out_dir, os.path.basename(name))
 
         from .Helper_progress_bar import get_unique_filepath
         output_path = get_unique_filepath(output_path)

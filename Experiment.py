@@ -1,7 +1,10 @@
 """
-Experiment.py - Main entry point for TSP Dynamic Programming experiments.
+Experiment.py - Main entry point for TSP experiments.
 
-Runs the Held-Karp solver on example instances and random instances of
+Runs the Held-Karp solver, Reinforcement Learning trials, and heuristic agent trials on 
+
+example instances and random instances of
+
 increasing size, reporting optimal solutions and computing times.
 
 References: Section 5.3 (slides 16-17), Section 5.4 (slides 19-21),
@@ -18,12 +21,12 @@ from Library.Library_experiments import run_selected_experiments
 from Environment import TSPEnvironment
 from Library.Library_env_elements import inclusion_matrix_to_uncertain_routes
 from Library.Helper_excel import load_sample_matrices
-from TSP_solve_classic_DP import (
+from Classic_TSP_DP import (
     _build_route_equivalency_rows,
     _format_route_equivalency_table,
     run_single_DP_experiment,
 )
-from TSP_use_trained_model import evaluate_trained_model_on_matrices, fill_dp_route_match
+from Use_Trained_Model import evaluate_trained_model_on_matrices, fill_dp_route_match
 
 
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -31,8 +34,17 @@ if _reconfigure is not None:
     _reconfigure(encoding="utf-8")
 
 
-def Test_TSP(input=None):
-    """A2C / SAC / PPO training on some TSP matrices from ``Test_TSP``."""
+def Test_TSP(input=None, *, overrides=None):
+    """A2C / SAC / PPO training on some TSP matrices from ``Test_TSP``.
+
+    ``overrides`` lets the per-ablation ``Experiment_*.py`` scripts reproduce a
+    single sweep with one command (the TSP analogue of the CartPole fork's
+    dedicated ``Experiment_*.py`` files). It is a dict with any of the keys
+    ``global_config`` / ``a2c_config`` / ``ppo_config`` / ``sac_config`` /
+    ``included_algorithms``; each maps to a dict that is shallow-merged into the
+    corresponding configuration just before the run, e.g.
+    ``overrides={"ppo_config": {"gamma": [0.9, 0.99, 1.0]}}``.
+    """
     # Trio selection used when ``input`` is None (matrices are loaded from disk).
     #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
     #   sample_data_dimension -> matrix size to load; mandatory when input is None.
@@ -90,10 +102,10 @@ def Test_TSP(input=None):
     global_config = {
         "MIN_UNUSED_CPU_CORES": 5,
         "n_repetitions": 8,
-        "k_order_aggregation_methods": {
+        "k_order_aggregation_methods": {                    # methods to aggregate the k-order equivalency results into a single value for plotting and comparison, with their parameters (e.g., k value for k-order methods)
             "enabled": [True],      # ✓/✗
-            "inclusion_or_exclusion_mode": ["inclusion"],
-            "ordering_timesteps": ["n_timesteps"],
+            "inclusion_or_exclusion_mode": ["inclusion"],   # "inclusion" or "exclusion" mode for k-order aggregation which controls whether we consider the top-k best tours (inclusion) or the tours ranked from k to the end (exclusion) when aggregating the equivalency results. Default: "inclusion".
+            "ordering_timesteps": ["n_timesteps"],          # "n_timesteps" or "final_timestep" which controls whether we order the tours based on their costs at each timestep (n_timesteps) or only at the final timestep (final_timestep) when performing k-order aggregation. Default: "n_timesteps".
             "mean": [True],
             "k_order_max": ([True], [1]),
             "k_order_min": ([False], [1]),
@@ -121,6 +133,17 @@ def Test_TSP(input=None):
         "TSP_Best_Cost": best_cost,
         "TSP_Worst_Cost": worst_cost,
         "use_existing_disk_data": True,
+        # Checkpoint reuse / continuation (imported from the CartPole fork).
+        #   use_saved_disk_networks_checkpoints -> when True, each repetition loads
+        #       a matching saved actor/critic from Checkpoints/TSP/<ALGO>/ and
+        #       *continues* training from it, accumulating the timestep counter in
+        #       the .txt sidecar. Learning-curve plots and the returns-summary
+        #       table are then written under "Trial Continuation Analysis/".
+        #   skip_selection_hyperparameter_match -> relax the exact-metadata match
+        #       to "largest n_timesteps among n_actions-compatible candidates";
+        #       use this for repeated continuation runs.
+        "use_saved_disk_networks_checkpoints": False,
+        "skip_selection_hyperparameter_match": False,
         "Environment": dp_env,
         "n_timesteps": 2e5,
         "max_episode_length": dp_env.n_cities + 1,
@@ -168,9 +191,9 @@ def Test_TSP(input=None):
         "FULL_EPISODE_UPDATES": [True],
         "gae_lambda": [0.96],               # 0.96 # GAE lambda parameter which controls the bias-variance trade-off of the Generalized Advantage Estimation (GAE). Default: 0.95. Set to 1.0 to disable GAE and use regular advantage estimation.
         "clip_epsilon": [0.1],              # 0.1  # PPO clipping epsilon which controls the clipping range for the probability ratio in the PPO surrogate objective. Default: 0.2.
-        "n_epochs": [30],                    # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
+        "n_epochs": [30],                   # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
         "entropy_coef": [0.01],      
-        "value_coef": [0.5],                
+        "value_coef": [0.5],                # 0.5 # coefficient for the value loss term in the PPO objective which controls the relative importance of the value function loss compared to the policy loss. Default: 0.5.
         "rollout_steps": [512],             # 1024 # of env steps per rollout (PPO buffer size) which controls how many steps of data we collect in each rollout before we perform policy updates. Default: 2048. Set to a large number (e.g., 1e6) to skip rollout length trials and effectively use the entire episode as one rollout.
         "legend_parameters": {
             "gamma": [r"γ:", True],
@@ -218,6 +241,25 @@ def Test_TSP(input=None):
         },
     }
 
+
+    # Apply per-ablation overrides (used by the Experiment_*.py sweep scripts).
+    if overrides:
+        _config_targets = {
+            "global_config": global_config,
+            "a2c_config": a2c_config,
+            "ppo_config": ppo_config,
+            "sac_config": sac_config,
+            "included_algorithms": included_algorithms,
+        }
+        for _section, _values in overrides.items():
+            if _section not in _config_targets:
+                raise KeyError(
+                    f"Unknown overrides section '{_section}'. "
+                    f"Valid sections: {sorted(_config_targets)}."
+                )
+            if not isinstance(_values, dict):
+                raise TypeError(f"overrides['{_section}'] must be a dict.")
+            _config_targets[_section].update(_values)
 
     os.environ["MIN_UNUSED_CPU_CORES"] = str(int(global_config.get("MIN_UNUSED_CPU_CORES", 2)))
 

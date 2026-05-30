@@ -1,5 +1,5 @@
 """
-TSP_Policy_Based_Agent.py - Base policy-gradient TSP agent.
+Policy_Based_Agent.py - Base policy-gradient TSP agent.
 
 Mirrors the CartPole_PolicyBased BaseAgent in structure: builds an actor
 (categorical policy over the n-1 next-city actions) and an optional V or Q
@@ -12,11 +12,11 @@ until all cities are visited.
 import numpy as np
 import torch
 
-from TSP_Base_Agent import TSP_Base_Agent
+from Base_Agent import Base_Agent
 from Library.Library_networks import Policy_NN, Value_NN
 
 
-class TSP_Policy_Based_Agent(TSP_Base_Agent):
+class TSP_Policy_Based_Agent(Base_Agent):
     """Base agent for policy-gradient methods on TSP.
 
     Subclasses must override `update()`.

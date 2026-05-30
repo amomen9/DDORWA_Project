@@ -29,6 +29,8 @@ def _run_pending_parallel(
         | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         | None
     ],
+    use_saved_disk_networks_checkpoints: bool = False,
+    skip_selection_hyperparameter_match: bool = False,
 ):
     """Run all pending (setting × rep) tasks in a single flat ProcessPoolExecutor.
 
@@ -88,6 +90,8 @@ def _run_pending_parallel(
                         full_episode_updates=bool(kw.get("full_episode_updates", True)),
                         rollout_steps=int(kw.get("rollout_steps", 2048)),
                         checkpoint_suffix=f"S{sp + 1}",
+                        use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+                        skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
                     )
                     futures[future] = (sp, r)
 

@@ -1,11 +1,11 @@
 """
-TSP_Base_Agent.py - Base class for TSP solver agents.
+Base_Agent.py - Base class for TSP solver agents.
 """
 
 from typing import Any
 
 
-class TSP_Base_Agent:
+class Base_Agent:
     """Base class for TSP agents. Subclasses must implement ``solve``."""
 
     def __init__(self, env):

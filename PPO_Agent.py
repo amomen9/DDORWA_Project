@@ -1,9 +1,9 @@
 """
-TSP_PPO_Agent.py - Proximal Policy Optimization (PPO) agent for TSP.
+PPO_Agent.py - Proximal Policy Optimization (PPO) agent for TSP.
 
 On-policy actor-critic with a clipped surrogate objective, GAE advantages,
 and multiple epochs of mini-batch updates per collected trajectory. Follows
-the same episode-based template as TSP_A2C_Agent / TSP_SAC_Agent: each call
+the same episode-based template as A2C_Agent / TSP_SAC_Agent: each call
 to ``update()`` consumes a single trajectory walked over the DP_Table-backed
 environment.
 """
@@ -11,7 +11,7 @@ environment.
 import numpy as np
 import torch
 
-from TSP_Policy_Based_Agent import TSP_Policy_Based_Agent
+from Policy_Based_Agent import TSP_Policy_Based_Agent
 
 
 class TSP_PPO_Agent(TSP_Policy_Based_Agent):
