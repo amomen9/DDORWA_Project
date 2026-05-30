@@ -8,7 +8,7 @@ max_delay_matrix     maximum possible delay on every directed edge
 delay_mask           1 only where delay is active, 0 otherwise
 ```
 
-Built-in instances may also store `uncertain_routes`, a 1-indexed directed edge list used to build the same delay mask.  The delay is uniform by default:
+Built-in instances may store `uncertain_routes`, a 1-indexed directed edge list used to build the same delay mask too.  The delay is uniform by default:
 
 ```text
 delay(i,j) ~ Uniform(0, max_delay_matrix[i,j])
@@ -203,7 +203,6 @@ Run:
 python EXP_ALL.py --instance-file instances.json --instances 5 --timesteps 10000 --runs 100
 python EXP_RL.py --instance-file instances.json --instances 5 --method A2C --sweep actor_lr
 ```
-
 
 ## PPO note
 
