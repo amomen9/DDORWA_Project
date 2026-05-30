@@ -5,6 +5,7 @@ Contents
 --------
 LegendEntry             - Type alias: (display_label, show_flag).
 _fmt                    - Format numbers safely for filenames.
+_clean_float            - Snap a float to float32 precision (drop promotion noise).
 _format_number_normal   - Render a number in normal (non-scientific) form.
 _format_number_sci      - Render a number in scientific form (or None).
 _fmt_legend             - Format numbers for legend display (shortest of normal/sci).
@@ -29,6 +30,19 @@ def _fmt(v):
     return str(v)
 
 
+def _clean_float(v: Any) -> Any:
+    """Remove float64-promotion noise from a float before formatting.
+
+    Config/hyperparameter (and TSP cost) values in this project are
+    float32-scale. A value such as Beta=0.01 stored as ``float32`` and then
+    promoted to ``float64`` reads back as ``0.009999999776482582``; snapping
+    it to ``float32`` precision restores the intended ``0.01``. Values that
+    overflow ``float32`` are returned unchanged.
+    """
+    x32 = np.float32(v)
+    return x32 if np.isfinite(x32) else v
+
+
 def _format_number_normal(v: Any) -> str:
     """Render a number in normal (non-scientific) form.
 
@@ -45,9 +59,7 @@ def _format_number_normal(v: Any) -> str:
     if isinstance(v, (float, np.floating)):
         if not np.isfinite(v):
             return str(v)
-        # Keep the original dtype so float32 values are not shown with
-        # spurious float64-promotion digits (e.g. 0.99 -> 0.9900000095...).
-        return np.format_float_positional(v, trim="-")
+        return np.format_float_positional(_clean_float(v), trim="-")
 
     return str(v)
 
@@ -78,7 +90,7 @@ def _format_number_sci(v: Any) -> str | None:
     if isinstance(v, (float, np.floating)):
         if not np.isfinite(v):
             return None
-        mantissa, exponent = np.format_float_scientific(v, trim="-").split("e")
+        mantissa, exponent = np.format_float_scientific(_clean_float(v), trim="-").split("e")
         return f"{mantissa}e{int(exponent)}"
 
     return None
