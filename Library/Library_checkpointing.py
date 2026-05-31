@@ -247,14 +247,64 @@ def _get_n_actions(metadata: dict | None):
     return metadata.get("n_actions")
 
 
-def _candidate_passes_strict_fields(candidate_metadata, target_metadata) -> bool:
-    """Strict-match gate enforced under any circumstances (exact or loose):
-    the candidate's ``n_actions`` must equal the target's."""
+# Network-architecture fields that determine weight tensor shapes. A checkpoint
+# whose hidden-layer sizes differ from the current model is weight-incompatible
+# (``load_state_dict`` would raise a size mismatch), so these are gated even
+# under loose matching, exactly like ``n_actions``.
+_ARCHITECTURE_STRICT_KEYS = ("actor_hidden_nn", "critic_hidden_nn")
+
+
+def _n_actions_match(candidate_metadata, target_metadata) -> bool:
+    """The unconditional weight-compatibility gate: a checkpoint trained for a
+    different action-space size can never be loaded into the current model, with
+    or without architecture resizing."""
     if not isinstance(candidate_metadata, dict) or not isinstance(target_metadata, dict):
         return False
-    if _get_n_actions(candidate_metadata) != _get_n_actions(target_metadata):
+    return _get_n_actions(candidate_metadata) == _get_n_actions(target_metadata)
+
+
+def _candidate_passes_strict_fields(candidate_metadata, target_metadata) -> bool:
+    """Strict-match gate enforced under any circumstances (exact or loose):
+    the candidate's ``n_actions`` and hidden-layer architecture must equal the
+    target's, since both determine weight-shape compatibility."""
+    if not _n_actions_match(candidate_metadata, target_metadata):
         return False
+    for key in _ARCHITECTURE_STRICT_KEYS:
+        if key in target_metadata and candidate_metadata.get(key) != target_metadata.get(key):
+            return False
     return True
+
+
+def _component_hidden_widths(metadata) -> tuple[int, ...] | None:
+    """The hidden-layer widths of the network this sidecar describes: the critic
+    widths for a Critic checkpoint, otherwise the actor widths. Returned as a
+    tuple of ints so two architectures can be compared for depth/width."""
+    if not isinstance(metadata, dict):
+        return None
+    component = str(metadata.get("component", "")).lower()
+    key = "critic_hidden_nn" if component == "critic" else "actor_hidden_nn"
+    value = metadata.get(key)
+    if value is None:
+        value = metadata.get("actor_hidden_nn", metadata.get("critic_hidden_nn"))
+    if not isinstance(value, (list, tuple)):
+        return None
+    try:
+        return tuple(int(x) for x in value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _candidate_is_convertible(candidate_metadata, target_metadata) -> bool:
+    """Width-resize gate: the candidate can be Net2Net-converted onto the target
+    architecture. Requires the same ``n_actions`` and the same number of hidden
+    layers (depth); the per-layer widths may differ."""
+    if not _n_actions_match(candidate_metadata, target_metadata):
+        return False
+    candidate_widths = _component_hidden_widths(candidate_metadata)
+    target_widths = _component_hidden_widths(target_metadata)
+    if not candidate_widths or not target_widths:
+        return False
+    return len(candidate_widths) == len(target_widths)
 
 
 def has_strict_field_candidate(*, checkpoint_path: str, target_metadata: dict) -> bool:
@@ -377,6 +427,100 @@ def resolve_matching_checkpoint_path(
     return candidates[0][2]
 
 
+def resolve_convertible_checkpoint_path(
+    checkpoint_path: str, target_metadata: dict | None
+) -> tuple[str | None, tuple[int, ...] | None]:
+    """Find the best width-compatible checkpoint to Net2Net-convert from when no
+    same-size checkpoint exists.
+
+    Candidates must share the target's ``n_actions`` and hidden-layer *depth*
+    (their widths may differ). Preference, highest first:
+      1. exact-architecture candidates (a no-op conversion / direct load),
+      2. continuation-produced candidates (``use_saved_disk_networks_checkpoints``),
+      3. the most-trained candidate (largest ``n_timesteps``),
+    ties broken by candidate index then mtime. Returns ``(path, source_widths)``
+    or ``(None, None)``."""
+    if not isinstance(target_metadata, dict):
+        return None, None
+    target = _normalize_metadata(target_metadata)
+    target_widths = _component_hidden_widths(target)
+    base_stem = _checkpoint_stem(checkpoint_path)
+
+    best_key = None
+    best_path = None
+    best_widths = None
+    for candidate_path in _iter_candidate_checkpoint_paths(checkpoint_path):
+        index = _checkpoint_index_for_candidate(candidate_path, base_stem)
+        if index < 0:
+            continue
+        try:
+            candidate_metadata = _read_metadata_file(_metadata_path_for_checkpoint(candidate_path))
+        except Exception:
+            continue
+        if not _candidate_is_convertible(candidate_metadata, target):
+            continue
+        candidate_widths = _component_hidden_widths(candidate_metadata)
+        same_arch = candidate_widths == target_widths
+        is_continuation = bool(candidate_metadata.get("use_saved_disk_networks_checkpoints", False))
+        timesteps = _extract_loose_timesteps(candidate_metadata) or 0
+        try:
+            mtime = os.path.getmtime(candidate_path)
+        except OSError:
+            mtime = 0.0
+        key = (same_arch, is_continuation, timesteps, index, mtime)
+        if best_key is None or key > best_key:
+            best_key, best_path, best_widths = key, candidate_path, candidate_widths
+
+    if best_path is None:
+        return None, None
+    return best_path, best_widths
+
+
+@dataclass(frozen=True)
+class ContinuationSource:
+    """How to resume training for one network: which checkpoint to load and
+    whether its weights must be resized (Net2Net) to fit the current model."""
+    path: str
+    needs_conversion: bool
+    source_hidden: tuple[int, ...] | None = None
+    target_hidden: tuple[int, ...] | None = None
+
+
+def resolve_continuation_source(
+    *,
+    checkpoint_path: str,
+    metadata: dict | None = None,
+    skip_selection_hyperparameter_match: bool = False,
+) -> ContinuationSource | None:
+    """Decide how the current model should be warm-started from disk.
+
+    Tier 1 - a same-size checkpoint (exact or loose match, both architecture
+    gated): load it directly. Tier 2 - otherwise the best width-compatible
+    checkpoint: load it and resize its weights onto the current architecture.
+    Returns ``None`` when nothing compatible exists (train from scratch)."""
+    same_size = resolve_matching_checkpoint_path(
+        checkpoint_path=checkpoint_path,
+        metadata=metadata,
+        skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+    )
+    if same_size is not None and os.path.isfile(same_size):
+        return ContinuationSource(path=same_size, needs_conversion=False)
+
+    source_path, source_widths = resolve_convertible_checkpoint_path(checkpoint_path, metadata)
+    if source_path is None or not os.path.isfile(source_path):
+        return None
+    target_widths = _component_hidden_widths(_normalize_metadata(metadata))
+    needs_conversion = not (
+        source_widths is not None and target_widths is not None and source_widths == target_widths
+    )
+    return ContinuationSource(
+        path=source_path,
+        needs_conversion=needs_conversion,
+        source_hidden=source_widths,
+        target_hidden=target_widths,
+    )
+
+
 # ── Payload save / load (TSP dict payload, not a bare state_dict) ────────────
 
 def read_checkpoint_timesteps(checkpoint_path: str) -> int | None:
@@ -428,22 +572,41 @@ def load_payload_for_continuation(
     metadata: dict | None = None,
     skip_selection_hyperparameter_match: bool = False,
 ) -> tuple[str | None, int | None]:
-    """Resolve and load the matching checkpoint's ``state_dict`` into ``model``,
-    remembering which file was loaded so the caller can overwrite it later.
+    """Resolve and load a checkpoint's ``state_dict`` into ``model`` to resume
+    training.
 
-    Returns ``(resolved_path, loaded_timesteps)``."""
-    resolved_path = resolve_matching_checkpoint_path(
+    A *same-size* checkpoint is loaded directly and its path is returned so the
+    caller overwrites it in place (continuing its timestep count). If only a
+    *different-size* checkpoint exists, its weights are resized onto ``model``'s
+    architecture (Net2Net warm-start) and ``(None, None)`` is returned, so the
+    caller leaves that source file untouched and saves the trained result as a
+    new same-size checkpoint beside it.
+
+    Returns ``(resolved_path, loaded_timesteps)`` for a direct load, or
+    ``(None, None)`` when the model was resized from a different-size source or
+    nothing compatible was found."""
+    source = resolve_continuation_source(
         checkpoint_path=checkpoint_path,
         metadata=metadata,
         skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
     )
-    if resolved_path is None or not os.path.isfile(resolved_path):
+    if source is None:
         return None, None
-    loaded_timesteps = read_checkpoint_timesteps(resolved_path)
-    payload = torch.load(resolved_path, map_location="cpu", weights_only=False)
+    payload = torch.load(source.path, map_location="cpu", weights_only=False)
     state = payload["state_dict"] if isinstance(payload, dict) and "state_dict" in payload else payload
-    model.load_state_dict(state, strict=True)
-    return resolved_path, loaded_timesteps
+    if not source.needs_conversion:
+        model.load_state_dict(state, strict=True)
+        return source.path, read_checkpoint_timesteps(source.path)
+
+    from .Library_network_conversion import convert_state_dict_into_model
+
+    convert_state_dict_into_model(source_state_dict=state, model=model)
+    print(
+        f"  [checkpoint] resized {os.path.relpath(source.path)} "
+        f"{list(source.source_hidden or [])} -> {list(source.target_hidden or [])} "
+        f"(Net2Net warm-start; source kept, trained result saved separately)"
+    )
+    return None, None
 
 
 def save_continuation_or_new(

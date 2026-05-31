@@ -1,5 +1,5 @@
 """
-Helper_jobs.py - Algorithm-specific setting-job builders and filename helpers.
+Helper_jobs_and_hp_sweeps.py - Algorithm-specific setting-job builders, hyperparameter sweeps, and filename helpers.
 
 Contents
 --------

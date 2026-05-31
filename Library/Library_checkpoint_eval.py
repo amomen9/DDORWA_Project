@@ -25,6 +25,23 @@ import torch
 from .Library_networks import Policy_NN
 
 
+def _open_in_file_explorer(path):
+    """Open ``path`` in the OS file explorer (best-effort, never raises)."""
+    import sys
+    import subprocess
+
+    try:
+        abspath = os.path.abspath(path)
+        if sys.platform.startswith("win"):
+            os.startfile(abspath)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", abspath])
+        else:
+            subprocess.Popen(["xdg-open", abspath])
+    except Exception as exc:
+        print(f"[explorer] Could not open '{path}' in file explorer: {exc}")
+
+
 def _list_checkpoints(algo_name):
     ckpt_dir = os.path.join("Checkpoints", "TSP", str(algo_name).upper())
     return sorted(glob.glob(os.path.join(ckpt_dir, "actor_rep*.pt")))
@@ -204,4 +221,5 @@ def _plot_checkpoint_means(plot_series, output_dir, target_matrix, optimal_cost)
     out_path = os.path.join(output_dir, "checkpoint_evaluation_means.png")
     fig.savefig(out_path, dpi=200)
     print(f"\nSaved checkpoint-evaluation plot to {out_path}")
+    _open_in_file_explorer(output_dir)
     plt.show(block=False)

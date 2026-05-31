@@ -1,5 +1,5 @@
 """
-Library_experiments.py - Main experiment orchestrator and per-repetition driver.
+Library_experiment_orchestrator.py - Main experiment orchestrator and per-repetition driver.
 
 Contents
 --------
@@ -12,7 +12,7 @@ import os
 import time
 import copy
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 from collections import Counter
 
 import numpy as np
@@ -21,6 +21,23 @@ import torch
 
 from .Library_plotting import LearningCurvePlot
 from .Library_aggregation import _expand_k_order_configs
+
+
+def _open_in_file_explorer(path: str) -> None:
+    """Open ``path`` in the OS file explorer (best-effort, never raises)."""
+    import sys
+    import subprocess
+
+    try:
+        abspath = os.path.abspath(path)
+        if sys.platform.startswith("win"):
+            os.startfile(abspath)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", abspath])
+        else:
+            subprocess.Popen(["xdg-open", abspath])
+    except Exception as exc:
+        print(f"[explorer] Could not open '{path}' in file explorer: {exc}")
 
 
 # ── Main orchestrator ─────────────────────────────────────────────────────────
@@ -80,6 +97,10 @@ def run_selected_experiments(
     else:
         use_saved_disk_networks_checkpoints = bool(gc.get("use_saved_disk_networks_checkpoints", False))
         skip_selection_hyperparameter_match = bool(gc.get("skip_selection_hyperparameter_match", False))
+    # Set True once we confirm at least one worker will actually continue from a
+    # saved checkpoint. Stays False when reuse is off, or reuse is on but no saved
+    # network matched (a fresh run), which keeps results out of the continuation dir.
+    any_checkpoint_loaded = False
     format_sheets = bool(gc.get("format_sheets", False))
     formatted_sheets = bool(gc.get("formatted_sheets", False))
     n_timesteps = int(gc.get("n_timesteps", 100000))
@@ -133,7 +154,7 @@ def run_selected_experiments(
         if acc is not None:
             stochastic_duration_matrix_mean = (acc / float(n_repetitions)).astype(np.float32)
 
-    from .Helper_jobs import (
+    from .Helper_jobs_and_hp_sweeps import (
         _build_a2c_jobs,
         _build_algo_filename,
         _build_ppo_jobs,
@@ -232,7 +253,17 @@ def run_selected_experiments(
     if best_cost is not None and worst_cost is not None:
         from .Helper_legend import _format_number_normal
 
-        summary_text = f"Best: {_format_number_normal(best_cost)} - Worst: {_format_number_normal(worst_cost)}"
+        best_cost_f = float(cast(Any, best_cost))
+        worst_cost_f = float(cast(Any, worst_cost))
+        mean_cost = (worst_cost_f + best_cost_f) / 2.0
+        mean_abs = abs(mean_cost)
+        if mean_abs == 0.0:
+            mean_text = "0"
+        else:
+            decimals = max(0, 2 - int(np.floor(np.log10(mean_abs))))
+            mean_text = f"{mean_cost:.{decimals}f}"
+
+        summary_text = f"Best: {_format_number_normal(best_cost)} - Worst: {_format_number_normal(worst_cost)} - Mean: {mean_text}"
 
     plot_configs = []
     for window in plot_smoothing_windows:
@@ -359,7 +390,7 @@ def run_selected_experiments(
         # (emitted before the pool starts so the lines are not interleaved with
         # the child processes' tqdm bars). Ported from the CartPole fork.
         if use_saved_disk_networks_checkpoints:
-            _report_checkpoint_loads(
+            any_checkpoint_loaded = _report_checkpoint_loads(
                 pending_settings=pending_settings,
                 env=env,
                 n_repetitions=n_repetitions,
@@ -367,7 +398,7 @@ def run_selected_experiments(
                 eval_interval=eval_interval,
                 max_episode_length=max_episode_length,
                 skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
-            )
+            ) > 0
         _run_pending_parallel(
             env=env,
             pending_settings=pending_settings,
@@ -585,8 +616,14 @@ def run_selected_experiments(
     # In checkpoint-reuse / continuation mode, learning-curve figures and the
     # returns-summary artifacts go under "Trial Continuation Analysis" instead
     # of "plots" (ported from the CartPole fork) so continued-run diagnostics
-    # are kept separate from from-scratch results.
-    plots_dir = "Trial Continuation Analysis" if use_saved_disk_networks_checkpoints else "plots"
+    # are kept separate from from-scratch results. This only applies when a saved
+    # network actually matched and was continued from; if reuse was enabled but
+    # nothing loaded (a fresh run), results stay under "plots".
+    plots_dir = (
+        "Trial Continuation Analysis"
+        if use_saved_disk_networks_checkpoints and any_checkpoint_loaded
+        else "plots"
+    )
     os.makedirs(plots_dir, exist_ok=True)
     existing_plot_files = {
         f for f in os.listdir(plots_dir)
@@ -645,6 +682,7 @@ def run_selected_experiments(
     if animation_plot:
         print("[animation] Animation is unavailable in the trimmed TSP configuration.")
     if curve_plot or animation_plot or combined_created:
+        _open_in_file_explorer(plots_dir)
         plt.show(block=show_curve_plots)
 
     # ── Trial Continuation Analysis: returns summary table (ported feature) ──
@@ -742,13 +780,19 @@ def _report_checkpoint_loads(
     max_episode_length,
     skip_selection_hyperparameter_match,
 ):
-    """Print which actor checkpoints each (setting, rep) worker will load."""
+    """Print which actor checkpoints each (setting, rep) worker will load.
+
+    Returns the number of (setting, rep) workers that resolved to a saved
+    checkpoint and will therefore continue from it (0 means every worker trains
+    fresh despite reuse being enabled).
+    """
     from .Library_checkpointing import (
         tsp_actor_checkpoint_path,
-        resolve_matching_checkpoint_path,
+        resolve_continuation_source,
     )
 
     n_actions = int(getattr(env, "n_actions"))
+    resolved_count = 0  # number of (setting, rep) workers that will actually continue from a saved checkpoint
     print("Checkpoint reuse enabled - resolving saved networks to continue from:")
     for sp, (_global_idx, job) in enumerate(pending_settings):
         method = str(job["method"]).lower()
@@ -782,17 +826,25 @@ def _report_checkpoint_loads(
                 rollout_steps=kw.get("rollout_steps"),
                 TN_step=kw.get("TN_step"),
             )
-            resolved = resolve_matching_checkpoint_path(
+            source = resolve_continuation_source(
                 checkpoint_path=actor_ck.file_path,
                 metadata=actor_md,
                 skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
             )
             tag = f"{algo_dir} S{sp + 1} rep{r}"
-            if resolved is not None:
-                print(f"  [{tag}] continue from {os.path.relpath(resolved)}")
-            else:
+            if source is None:
                 print(f"  [{tag}] no match - training fresh")
+            elif not source.needs_conversion:
+                resolved_count += 1
+                print(f"  [{tag}] continue from {os.path.relpath(source.path)}")
+            else:
+                resolved_count += 1
+                print(
+                    f"  [{tag}] resize from {os.path.relpath(source.path)} "
+                    f"{list(source.source_hidden or [])} -> {list(source.target_hidden or [])}"
+                )
     print()
+    return resolved_count
 
 
 def _run_single_repetition(

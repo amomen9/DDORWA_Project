@@ -39,7 +39,7 @@ def _run_pending_parallel(
     Progress bars mirror the current per-rep format; a (S{n}) suffix is added when
     more than one setting is running simultaneously.
     """
-    from .Library_experiments import _run_single_repetition
+    from .Library_experiment_orchestrator import _run_single_repetition
 
     total_tasks = len(pending_settings) * n_repetitions
     multi = len(pending_settings) > 1

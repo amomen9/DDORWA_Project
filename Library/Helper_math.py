@@ -58,7 +58,7 @@ def average_over_repetitions(
     if env is None:
         raise ValueError("env must be provided")
     from .Helper_progress_bar import _create_step_progress_bar
-    from .Library_experiments import _run_single_repetition
+    from .Library_experiment_orchestrator import _run_single_repetition
 
     returns_over_repetitions = []
     timesteps = None

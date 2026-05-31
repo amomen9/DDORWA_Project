@@ -17,7 +17,7 @@ import copy
 
 import numpy as np
 
-from Library.Library_experiments import run_selected_experiments
+from Library.Library_experiment_orchestrator import run_selected_experiments
 from Environment import TSPEnvironment
 from Library.Library_env_elements import inclusion_matrix_to_uncertain_routes
 from Library.Helper_excel import load_sample_matrices
@@ -165,7 +165,7 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
     a2c_config = {
-        "gamma": [1],
+        "gamma": [0.999],                    # list of discount factors to sweep
         "actor_lr": [3.5e-4],
         "actor_hidden_nn": [[64, 64]],
         "critic_lr": [0.01],
