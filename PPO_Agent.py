@@ -52,17 +52,23 @@ class TSP_PPO_Agent(TSP_Policy_Based_Agent):
         where delta_t = r_t + gamma * (1 - done_t) * V(s_{t+1}) - V(s_t)
         """
         T = len(rewards)
-        advantages = torch.zeros(T)
+        # Pull the critic tensors into plain Python lists once, instead of
+        # calling .item() on each element inside the loop (every .item() forces
+        # a tensor->Python sync; this is one bulk transfer instead of 2*T).
+        values_list = values.tolist()
+        next_values_list = next_values.tolist()
+        adv = [0.0] * T
         gae = 0.0
         for t in reversed(range(T)):
             non_terminal = 1.0 - float(dones[t])
             delta = (
                 float(rewards[t])
-                + self.gamma * float(next_values[t].item()) * non_terminal
-                - float(values[t].item())
+                + self.gamma * next_values_list[t] * non_terminal
+                - values_list[t]
             )
             gae = delta + self.gamma * self.gae_lambda * non_terminal * gae
-            advantages[t] = gae
+            adv[t] = gae
+        advantages = torch.tensor(adv, dtype=torch.float32)
         returns = advantages + values.detach()
         return advantages, returns
 

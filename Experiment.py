@@ -142,8 +142,10 @@ def Test_TSP(input=None, *, overrides=None):
         #   skip_selection_hyperparameter_match -> relax the exact-metadata match
         #       to "largest n_timesteps among n_actions-compatible candidates";
         #       use this for repeated continuation runs.
-        "use_saved_disk_networks_checkpoints": False,
-        "skip_selection_hyperparameter_match": False,
+        "checkpoints": {
+            "use_saved_disk_networks_checkpoints": True,
+            "skip_selection_hyperparameter_match": True,
+        },
         "Environment": dp_env,
         "n_timesteps": 5e5,
         "max_episode_length": dp_env.n_cities + 1,
@@ -187,11 +189,11 @@ def Test_TSP(input=None, *, overrides=None):
         "actor_lr": [3e-4],                 # actor learning rate(s) to sweep
         "actor_hidden_nn": [[128, 128]],    # actor NN architectures to sweep
         "critic_lr": [1e-2],                # 4e-3 # critic learning rate(s) to sweep
-        "critic_hidden_nn": [[512, 512]],   # 256  # critic NN architectures to sweep
+        "critic_hidden_nn": [[128, 128]],   # 512/256 # critic NN architectures to sweep (shrunk: 4-D input needs little critic capacity, far cheaper fwd/bwd)
         "FULL_EPISODE_UPDATES": [True],
         "gae_lambda": [0.96],               # 0.96 # GAE lambda parameter which controls the bias-variance trade-off of the Generalized Advantage Estimation (GAE). Default: 0.95. Set to 1.0 to disable GAE and use regular advantage estimation.
         "clip_epsilon": [0.1],              # 0.1  # PPO clipping epsilon which controls the clipping range for the probability ratio in the PPO surrogate objective. Default: 0.2.
-        "n_epochs": [30],                   # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
+        "n_epochs": [16],                   # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
         "entropy_coef": [0.01],      
         "value_coef": [0.5],                # 0.5 # coefficient for the value loss term in the PPO objective which controls the relative importance of the value function loss compared to the policy loss. Default: 0.5.
         "rollout_steps": [512],             # 1024 # of env steps per rollout (PPO buffer size) which controls how many steps of data we collect in each rollout before we perform policy updates. Default: 2048. Set to a large number (e.g., 1e6) to skip rollout length trials and effectively use the entire episode as one rollout.

@@ -66,8 +66,20 @@ def run_selected_experiments(
     # hyperparameter_match' relaxes the exact-metadata match to "largest
     # n_timesteps among architecture/n_actions-compatible candidates", which is
     # the mode to use for repeated continuation runs.
-    use_saved_disk_networks_checkpoints = bool(gc.get("use_saved_disk_networks_checkpoints", False))
-    skip_selection_hyperparameter_match = bool(gc.get("skip_selection_hyperparameter_match", False))
+    #
+    # Configured via a nested 'checkpoints' dict in global_config, e.g.
+    #   "checkpoints": {
+    #       "use_saved_disk_networks_checkpoints": bool,
+    #       "skip_selection_hyperparameter_match": bool,
+    #   }
+    # The legacy flat keys are still accepted as a fallback.
+    _ckpt_cfg = gc.get("checkpoints")
+    if isinstance(_ckpt_cfg, dict):
+        use_saved_disk_networks_checkpoints = bool(_ckpt_cfg.get("use_saved_disk_networks_checkpoints", False))
+        skip_selection_hyperparameter_match = bool(_ckpt_cfg.get("skip_selection_hyperparameter_match", False))
+    else:
+        use_saved_disk_networks_checkpoints = bool(gc.get("use_saved_disk_networks_checkpoints", False))
+        skip_selection_hyperparameter_match = bool(gc.get("skip_selection_hyperparameter_match", False))
     format_sheets = bool(gc.get("format_sheets", False))
     formatted_sheets = bool(gc.get("formatted_sheets", False))
     n_timesteps = int(gc.get("n_timesteps", 100000))
@@ -731,7 +743,7 @@ def _report_checkpoint_loads(
     skip_selection_hyperparameter_match,
 ):
     """Print which actor checkpoints each (setting, rep) worker will load."""
-    from Checkpointing import (
+    from .Library_checkpointing import (
         tsp_actor_checkpoint_path,
         resolve_matching_checkpoint_path,
     )
@@ -840,7 +852,7 @@ def _run_single_repetition(
     actor_loaded_path = actor_loaded_timesteps = None
     critic_loaded_path = critic_loaded_timesteps = None
     if _ckpt_algo_dir is not None:
-        from Checkpointing import tsp_actor_checkpoint_path, tsp_critic_checkpoint_path
+        from .Library_checkpointing import tsp_actor_checkpoint_path, tsp_critic_checkpoint_path
 
         _actor_ck = tsp_actor_checkpoint_path(
             algo_type=_ckpt_algo_dir, rep_index=rep_index, checkpoint_suffix=checkpoint_suffix
@@ -878,7 +890,7 @@ def _run_single_repetition(
         nonlocal critic_loaded_path, critic_loaded_timesteps
         if not use_saved_disk_networks_checkpoints or _ckpt_algo_dir is None:
             return
-        from Checkpointing import load_payload_for_continuation
+        from .Library_checkpointing import load_payload_for_continuation
 
         actor_loaded_path, actor_loaded_timesteps = load_payload_for_continuation(
             model=agent.actor,
@@ -1000,7 +1012,7 @@ def _run_single_repetition(
     # same file and accumulate its timestep counter; otherwise we save in place
     # (reuse off) or as a fresh non-overwriting file (reuse on, no prior match).
     if _ckpt_algo_dir is not None:
-        from Checkpointing import save_continuation_or_new, save_payload_in_place
+        from .Library_checkpointing import save_continuation_or_new, save_payload_in_place
 
         _n_actions_agent = int(getattr(agent, "n_actions", _n_actions))
 

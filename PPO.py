@@ -96,7 +96,7 @@ def run_TSP_ppo(agent, env, n_timesteps=200000, eval_interval=250,
                 # policy distribution exactly as select_action does. Without this
                 # the importance ratio explodes to inf -> NaN actor weights.
                 mask = agent._get_invalid_action_mask()
-                action, _ = agent.select_action(state)
+                action, _ = agent.select_action(state, mask=mask)
                 next_state, reward, terminated, truncated, _ = env.step(action)
                 episode_done = bool(terminated) or bool(truncated)
 
@@ -215,7 +215,7 @@ def _run_conventional_ppo(agent, env, *, n_timesteps, eval_interval, truncation_
             # Capture the invalid-action mask for THIS state before stepping so
             # the PPO update masks the policy exactly as select_action did.
             mask = agent._get_invalid_action_mask()
-            action, _ = agent.select_action(state)
+            action, _ = agent.select_action(state, mask=mask)
             next_state, reward, terminated, truncated, _ = env.step(action)
             episode_step += 1
             episode_done = bool(terminated) or bool(truncated) or episode_step >= truncation_step

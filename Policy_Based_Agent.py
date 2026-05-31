@@ -70,21 +70,28 @@ class TSP_Policy_Based_Agent(Base_Agent):
         if not visited_cities:
             return mask
 
-        for action in range(self.n_actions):
-            # Map the action to its city via the env so the mask honours the
-            # active (possibly non-zero, cycling) depot rather than assuming
-            # actions map to cities 1..n-1.
-            next_city = self.env._action_to_city(action)
+        # Build the action->city map once (O(n)). Calling env._action_to_city
+        # per action rebuilds the available-cities list every time, making this
+        # O(n^2) per step; available_cities[action] is exactly that mapping and
+        # honours the active (possibly non-zero, cycling) depot.
+        available_cities = self.env._available_cities()
+        for action, next_city in enumerate(available_cities):
             if next_city in visited_cities or next_city == current_location:
                 mask[action] = True
 
         return mask
 
-    def select_action(self, obs):
-        """Sample action a ~ pi_theta(a|s). Returns (action, log_prob)."""
+    def select_action(self, obs, mask=None):
+        """Sample action a ~ pi_theta(a|s). Returns (action, log_prob).
+
+        ``mask`` may be a precomputed invalid-action mask for ``obs`` (the
+        on-policy loops capture it before stepping the env); when omitted it is
+        computed here. Passing it avoids recomputing the mask twice per step.
+        """
         state = torch.as_tensor(obs, dtype=torch.float32)
         logits = self.actor(state)
-        mask = self._get_invalid_action_mask()
+        if mask is None:
+            mask = self._get_invalid_action_mask()
 
         if bool(torch.all(mask)):
             action = torch.argmax(logits)
