@@ -1232,6 +1232,12 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
     ``duration_matrix``, ``potential_uncertainty_matrix`` and
     ``uncertainty_inclusion_matrix``.
     """
+    not_found_message = (
+        "The problem size with sample data id (if any was given) was not found "
+        "on the disk. Use Generate_Sample_Data.py file to generate your desired "
+        "sample data."
+    )
+
     trios = _discover_sample_trios(directory)
     complete = {
         fid: info
@@ -1239,10 +1245,7 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
         if all(prefix in info["files"] for prefix in _SAMPLE_MATRIX_PREFIXES)
     }
     if not complete:
-        raise FileNotFoundError(
-            f"No complete sample-data trio found in '{directory}'. "
-            "Run 'Generate_Sample_Data.py' first."
-        )
+        raise FileNotFoundError(not_found_message)
 
     if file_id is None:
         def _trio_recency(item):
@@ -1254,21 +1257,23 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
     else:
         file_id = f"{int(file_id):03d}"
         if file_id not in complete:
-            raise FileNotFoundError(
-                f"No complete sample-data trio with id '{file_id}' in '{directory}'."
-            )
+            raise FileNotFoundError(not_found_message)
 
     info = complete[file_id]
     sheet_name = str(dimension)
     matrices = {}
     for prefix in _SAMPLE_MATRIX_PREFIXES:
         filepath = info["files"][prefix]
-        df = pd.read_excel(
-            filepath,
-            sheet_name=sheet_name,
-            header=None,
-            engine="openpyxl",
-        )
+        try:
+            df = pd.read_excel(
+                filepath,
+                sheet_name=sheet_name,
+                header=None,
+                engine="openpyxl",
+            )
+        except ValueError as exc:
+            # pandas raises ValueError when the requested dimension sheet is absent.
+            raise FileNotFoundError(not_found_message) from exc
         matrices[prefix] = df.values.tolist()
         print(
             f"[sample data] Loaded {prefix} (dimension {dimension}, id {file_id}) "

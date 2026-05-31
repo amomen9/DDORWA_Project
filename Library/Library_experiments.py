@@ -102,8 +102,9 @@ def run_selected_experiments(
     start_time = time.perf_counter()
     start_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"Policy-based experiment started at: {start_human}\n")
-    with open("output.log", "w", encoding="utf-8") as f:
-        f.write(f"Start the process at: {start_human}\n")
+    # Disabled (kept for reference): output.log generation
+    # with open("output.log", "w", encoding="utf-8") as f:
+    #     f.write(f"Start the process at: {start_human}\n")
     print(f"Included experiments: {', '.join(experiments)}\n")
 
     stochastic_duration_matrix_mean = None
@@ -651,8 +652,9 @@ def run_selected_experiments(
         print(f"[summary] Failed to build returns summary table: {exc}")
 
     total_time = (time.perf_counter() - start_time) / 60.0
-    with open("output.log", "w", encoding="utf-8") as f:
-        f.write(f"Total execution time: {total_time:.3f} minutes\n")
+    # Disabled (kept for reference): output.log generation
+    # with open("output.log", "w", encoding="utf-8") as f:
+    #     f.write(f"Total execution time: {total_time:.3f} minutes\n")
     print(f"\nExperiment finished in {total_time:.3f} minutes.")
     return stochastic_duration_matrix_mean
 

@@ -49,7 +49,7 @@ def Test_TSP(input=None, *, overrides=None):
     #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
     #   sample_data_dimension -> matrix size to load; mandatory when input is None.
     sample_data_id = None
-    sample_data_dimension = 10
+    sample_data_dimension = 12
 
     # Resolve the matrices: a provided ``input`` overrides the on-disk trio.
     if input is None:
@@ -101,7 +101,7 @@ def Test_TSP(input=None, *, overrides=None):
 
     global_config = {
         "MIN_UNUSED_CPU_CORES": 5,
-        "n_repetitions": 8,
+        "n_repetitions": 10,
         "k_order_aggregation_methods": {                    # methods to aggregate the k-order equivalency results into a single value for plotting and comparison, with their parameters (e.g., k value for k-order methods)
             "enabled": [True],      # ✓/✗
             "inclusion_or_exclusion_mode": ["inclusion"],   # "inclusion" or "exclusion" mode for k-order aggregation which controls whether we consider the top-k best tours (inclusion) or the tours ranked from k to the end (exclusion) when aggregating the equivalency results. Default: "inclusion".
@@ -110,7 +110,7 @@ def Test_TSP(input=None, *, overrides=None):
             "k_order_max": ([True], [1]),
             "k_order_min": ([False], [1]),
             "k_order_median": ([False], [3]),
-            "k_order_cluster": ([True], [([5], "max")]),
+            "k_order_cluster": ([True], [([3], "max")]),
             "legend_parameters": {
                 "enabled": [r"k-agg: ", True],
                 "inclusion_or_exclusion_mode": [r"mode: ", True],
@@ -145,7 +145,7 @@ def Test_TSP(input=None, *, overrides=None):
         "use_saved_disk_networks_checkpoints": False,
         "skip_selection_hyperparameter_match": False,
         "Environment": dp_env,
-        "n_timesteps": 2e5,
+        "n_timesteps": 5e5,
         "max_episode_length": dp_env.n_cities + 1,
         "base_seed": 42,
         "eval_interval": 250,
@@ -157,7 +157,7 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
     included_algorithms = {
-        "A2C": False,
+        "A2C": True,
         "PPO": True,
         "SAC": False,
     }
