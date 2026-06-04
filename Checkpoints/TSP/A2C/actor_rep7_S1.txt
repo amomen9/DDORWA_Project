@@ -16,6 +16,6 @@
   "gamma": 0.9990000128746033,
   "max_episode_length": 13,
   "n_actions": 11,
-  "n_timesteps": 1500000,
+  "n_timesteps": 2000000,
   "use_saved_disk_networks_checkpoints": true
 }

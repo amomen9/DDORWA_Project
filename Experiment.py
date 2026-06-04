@@ -132,7 +132,7 @@ def Test_TSP(input=None, *, overrides=None):
         "TSP_Optimal_Cost": best_cost,
         "TSP_Best_Cost": best_cost,
         "TSP_Worst_Cost": worst_cost,
-        "use_existing_disk_data": True,
+        "use_existing_disk_data": False,
         # Checkpoint reuse / continuation (imported from the CartPole fork).
         #   use_saved_disk_networks_checkpoints -> when True, each repetition loads
         #       a matching saved actor/critic from Checkpoints/TSP/<ALGO>/ and
@@ -152,7 +152,7 @@ def Test_TSP(input=None, *, overrides=None):
         "base_seed": 42,
         "eval_interval": 250,
         "n_eval_episodes": 5,
-        "baseline_model": "A2C",
+        "baseline_model": "Bello",
         "n_use_trained_model": 10,
         "action_selection_method": "sample",
         "trained_model_reseed_seed": None,

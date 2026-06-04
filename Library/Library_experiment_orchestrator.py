@@ -253,17 +253,12 @@ def run_selected_experiments(
     if best_cost is not None and worst_cost is not None:
         from .Helper_legend import _format_number_normal
 
-        best_cost_f = float(cast(Any, best_cost))
-        worst_cost_f = float(cast(Any, worst_cost))
-        mean_cost = (worst_cost_f + best_cost_f) / 2.0
-        mean_abs = abs(mean_cost)
-        if mean_abs == 0.0:
-            mean_text = "0"
-        else:
-            decimals = max(0, 2 - int(np.floor(np.log10(mean_abs))))
-            mean_text = f"{mean_cost:.{decimals}f}"
+        best_text = _format_number_normal(best_cost)
+        worst_text = _format_number_normal(worst_cost)
+        mean_cost = (float(cast(Any, worst_cost)) + float(cast(Any, best_cost))) / 2.0
+        mean_text = _format_number_normal(mean_cost)
 
-        summary_text = f"Best: {_format_number_normal(best_cost)} - Worst: {_format_number_normal(worst_cost)} - Mean: {mean_text}"
+        summary_text = f"Best: {best_text} - Worst: {worst_text} - Mean: {mean_text}"
 
     plot_configs = []
     for window in plot_smoothing_windows:
@@ -331,11 +326,20 @@ def run_selected_experiments(
                 print(f"[{algo_upper}] Loaded {len(algo_results)} matching setting(s) from: {excel_path}")
                 loaded_count = min(len(algo_results), n_jobs)
                 for i, entry in enumerate(algo_results[:loaded_count]):
-                    setting_results[offset + i] = (
-                        entry["learning_curve"],
-                        entry["learning_curve_std"],
-                        entry["timesteps"],
-                    )
+                    raw_returns = entry.get("raw_returns")
+                    if raw_returns is not None:
+                        setting_results[offset + i] = (
+                            entry["learning_curve"],
+                            entry["learning_curve_std"],
+                            entry["timesteps"],
+                            raw_returns,
+                        )
+                    else:
+                        setting_results[offset + i] = (
+                            entry["learning_curve"],
+                            entry["learning_curve_std"],
+                            entry["timesteps"],
+                        )
                     jobs[i]["curve_label"] = entry["curve_label"]
                 if len(algo_results) > n_jobs:
                     print(

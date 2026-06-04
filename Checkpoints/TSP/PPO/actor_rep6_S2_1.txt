@@ -19,7 +19,7 @@
   "max_episode_length": 13,
   "n_actions": 11,
   "n_epochs": 16,
-  "n_timesteps": 500000,
+  "n_timesteps": 1000000,
   "rollout_steps": 512,
   "use_saved_disk_networks_checkpoints": true,
   "value_coef": 0.5

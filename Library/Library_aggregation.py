@@ -121,11 +121,11 @@ def _expand_k_order_configs(k_order_cfg, raw_returns, timesteps, n_repetitions):
         return _DEFAULT_LEGEND.get(key, ("", False))
 
     def _fmt_val(v):
+        from .Helper_legend import _fmt_legend
+
         if isinstance(v, bool):
             return str(v)
-        if isinstance(v, float):
-            return f"{v:g}"
-        return str(v)
+        return _fmt_legend(v)
 
     def _build_suffix(method_key, *, k=None, cluster_choice=None, ot=None, mode=None):
         parts: list[str] = []

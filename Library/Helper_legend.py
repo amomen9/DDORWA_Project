@@ -15,6 +15,7 @@ _normalize_legend_entry - Normalize a legend entry to a (label, show_flag) pair.
 _resolve_legend_flags   - Resolve which parameters appear in the legend.
 _build_legend_parts     - Build "label=value" strings for legend-enabled parameters.
 """
+import ast
 from typing import Any, Tuple
 
 import numpy as np
@@ -41,6 +42,19 @@ def _clean_float(v: Any) -> Any:
     """
     x32 = np.float32(v)
     return x32 if np.isfinite(x32) else v
+
+
+def _coerce_legend_value(v: Any) -> Any:
+    """Convert stored text values back to numbers / containers when possible."""
+    if isinstance(v, str):
+        text = v.strip()
+        if not text:
+            return v
+        try:
+            return ast.literal_eval(text)
+        except Exception:
+            return v
+    return v
 
 
 def _format_number_normal(v: Any) -> str:
@@ -97,12 +111,14 @@ def _format_number_sci(v: Any) -> str | None:
 
 
 def _fmt_legend(v: Any) -> str:
-    """Format numbers for legend display.
+    """Format one scalar for legend display.
 
-    Each number is written in scientific notation when that is strictly
-    shorter than its normal form, otherwise in normal form. Ties favor
-    normal form.
+    Every numeric value is first normalized to remove float math noise, then
+    rendered in scientific notation only when that is strictly shorter than the
+    normal form. Ties favor normal form.
     """
+    v = _coerce_legend_value(v)
+
     if isinstance(v, (bool, np.bool_)):
         return "✓" if v else "✗"
 
@@ -114,21 +130,45 @@ def _fmt_legend(v: Any) -> str:
 
 
 def _format_legend_value(val: Any) -> str:
-    """Format legend values, unwrapping single-item containers."""
-    if isinstance(val, np.ndarray):
-        values = np.atleast_1d(val).tolist()
-    elif isinstance(val, (list, tuple, set)):
-        values = list(val)
-    elif hasattr(val, "__iter__") and not isinstance(val, (str, bytes, dict)):
-        values = list(val)
-    else:
-        return _fmt_legend(val)
+    """Format legend values, recursively formatting nested numeric content."""
+    val = _coerce_legend_value(val)
 
-    if len(values) == 0:
-        return "[]"
-    if len(values) == 1:
-        return _fmt_legend(values[0])
-    return "[" + ",".join(_fmt_legend(item) for item in values) + "]"
+    if isinstance(val, np.ndarray):
+        val = np.atleast_1d(val).tolist()
+
+    if isinstance(val, dict):
+        if len(val) == 0:
+            return "{}"
+        return "{" + ", ".join(
+            f"{_format_legend_value(k)}: {_format_legend_value(v)}" for k, v in val.items()
+        ) + "}"
+
+    if isinstance(val, list):
+        if len(val) == 0:
+            return "[]"
+        return "[" + ",".join(_format_legend_value(item) for item in val) + "]"
+
+    if isinstance(val, tuple):
+        if len(val) == 0:
+            return "()"
+        inner = ",".join(_format_legend_value(item) for item in val)
+        if len(val) == 1:
+            inner += ","
+        return "(" + inner + ")"
+
+    if isinstance(val, set):
+        if len(val) == 0:
+            return "set()"
+        return "{" + ",".join(sorted(_format_legend_value(item) for item in val)) + "}"
+
+    if hasattr(val, "__iter__") and not isinstance(val, (str, bytes)):
+        try:
+            values = list(val)
+        except TypeError:
+            return _fmt_legend(val)
+        return _format_legend_value(values)
+
+    return _fmt_legend(val)
 
 
 def _format_legend_label(label: str) -> str:

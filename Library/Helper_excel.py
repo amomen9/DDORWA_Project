@@ -455,8 +455,8 @@ def _load_results_from_excel(
                     continue
 
                 legend_label = _format_legend_label(legend_label)
-                if isinstance(val, bool):
-                    label_parts.append(f"{legend_label}{val}")
+                if isinstance(val, (bool, np.bool_)):
+                    label_parts.append(f"{legend_label}{'✓' if val else '✗'}")
                 else:
                     label_parts.append(f"{legend_label}{_format_legend_value(val)}")
 
