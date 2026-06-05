@@ -14,6 +14,9 @@ and method comparison note on slide 18.
 import os
 import sys
 import copy
+import ast
+import argparse
+from typing import Any, Dict, List, Optional, TypedDict
 
 import numpy as np
 
@@ -32,6 +35,185 @@ from Use_Trained_Model import evaluate_trained_model_on_matrices, fill_dp_route_
 _reconfigure = getattr(sys.stdout, "reconfigure", None)
 if _reconfigure is not None:
     _reconfigure(encoding="utf-8")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Configuration schemas
+#
+# These ``TypedDict``s document the exact set of keys each config section
+# accepts and double as the single source of truth for key-validation below.
+# They are *typing only*: annotating the dict literals with them adds editor
+# autocomplete and static type-checking but changes nothing at runtime (the
+# configs stay plain dicts, and PEP 526 local annotations are never evaluated).
+# ``total=False`` lets partial dicts (e.g. overrides) type-check too.
+# ─────────────────────────────────────────────────────────────────────────────
+class IncludedAlgorithms(TypedDict, total=False):
+    A2C: bool
+    PPO: bool
+    SAC: bool
+
+
+class A2CConfig(TypedDict, total=False):
+    gamma: List[float]
+    actor_lr: List[float]
+    actor_hidden_nn: List[List[int]]
+    critic_lr: List[float]
+    critic_hidden_nn: List[List[int]]
+    FULL_EPISODE_UPDATES: List[bool]
+    TN_step: List[int]
+    legend_parameters: Dict[str, list]
+
+
+class PPOConfig(TypedDict, total=False):
+    gamma: List[float]
+    actor_lr: List[float]
+    actor_hidden_nn: List[List[int]]
+    critic_lr: List[float]
+    critic_hidden_nn: List[List[int]]
+    FULL_EPISODE_UPDATES: List[bool]
+    gae_lambda: List[float]
+    clip_epsilon: List[float]
+    n_epochs: List[int]
+    entropy_coef: List[float]
+    value_coef: List[float]
+    rollout_steps: List[int]
+    legend_parameters: Dict[str, list]
+
+
+class SACConfig(TypedDict, total=False):
+    gamma: List[float]
+    actor_lr: List[float]
+    actor_hidden_nn: List[List[int]]
+    critic_lr: List[float]
+    critic_hidden_nn: List[List[int]]
+    FULL_EPISODE_UPDATES: List[bool]
+    TN_step: List[int]
+    alpha: List[float]
+    alpha_lr: List[float]
+    auto_tune_alpha: List[bool]
+    target_entropy_ratio: List[float]
+    tau: List[float]
+    legend_parameters: Dict[str, list]
+
+
+class GlobalConfig(TypedDict, total=False):
+    MIN_UNUSED_CPU_CORES: int
+    n_repetitions: int
+    k_order_aggregation_methods: Dict[str, Any]
+    benchmark_curve: int
+    benchmark_name: str
+    plot_smoothing_window: List[int]
+    curve_confidence_interval: float
+    curve_shaded_area_opacity: float
+    curve_plot: bool
+    animation_plot: bool
+    TSP_Optimal_Cost: Optional[float]
+    TSP_Best_Cost: Optional[float]
+    TSP_Worst_Cost: Optional[float]
+    use_existing_disk_data: bool
+    checkpoints: Dict[str, bool]
+    Environment: Any
+    n_timesteps: float
+    max_episode_length: int
+    base_seed: int
+    eval_interval: int
+    n_eval_episodes: int
+    baseline_model: Optional[str]
+    n_use_trained_model: int
+    action_selection_method: str
+    trained_model_reseed_seed: Optional[int]
+
+
+# Section name -> schema; the schema's annotations are the allowed keys.
+_SECTION_SCHEMAS: Dict[str, Any] = {
+    "global_config": GlobalConfig,
+    "a2c_config": A2CConfig,
+    "ppo_config": PPOConfig,
+    "sac_config": SACConfig,
+    "included_algorithms": IncludedAlgorithms,
+}
+
+# Short aliases accepted on the command line (and in ``--set``) -> section name.
+_CLI_SECTION_ALIASES: Dict[str, str] = {
+    "global": "global_config",
+    "a2c": "a2c_config",
+    "ppo": "ppo_config",
+    "sac": "sac_config",
+    "included": "included_algorithms",
+}
+
+
+def _validate_config_keys(section_name: str, values: dict) -> None:
+    """Raise if *values* holds a key the section's schema doesn't declare.
+
+    Catches typos in the in-script config, in programmatic ``overrides`` and in
+    command-line overrides up front, instead of letting them silently no-op deep
+    inside a run. Only top-level keys are checked (nested dicts are free-form).
+    """
+    schema = _SECTION_SCHEMAS.get(section_name)
+    if schema is None:
+        raise KeyError(
+            f"Unknown configuration section '{section_name}'. "
+            f"Valid sections: {sorted(_SECTION_SCHEMAS)}."
+        )
+    allowed = set(schema.__annotations__)
+    unknown = sorted(k for k in values if k not in allowed)
+    if unknown:
+        raise KeyError(
+            f"Unknown key(s) {unknown} for section '{section_name}'. "
+            f"Valid keys: {sorted(allowed)}."
+        )
+
+
+def _str2bool(value: str) -> bool:
+    """argparse helper so boolean flags accept true/false/yes/no/1/0."""
+    if isinstance(value, bool):
+        return value
+    if value.lower() in ("true", "t", "yes", "y", "1"):
+        return True
+    if value.lower() in ("false", "f", "no", "n", "0"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected a boolean value, got '{value}'")
+
+
+def _apply_set_item(targets: Dict[str, Any], item: str) -> None:
+    """Apply one generic ``SECTION.KEY[.SUBKEY...]=VALUE`` CLI override in place.
+
+    Walks into the live section dict so nested overrides (e.g. a single key
+    inside ``checkpoints``) preserve their sibling keys. ``VALUE`` is parsed with
+    ``ast.literal_eval`` so numbers, bools and lists work (``[0.9,0.99]``,
+    ``[[256,256]]``); anything that won't parse is kept as a raw string.
+    """
+    if "=" not in item:
+        raise ValueError(
+            f"--set expects SECTION.KEY=VALUE (e.g. ppo.gamma=[0.9,0.99]), got '{item}'."
+        )
+    path, raw = item.split("=", 1)
+    parts = [p for p in path.strip().split(".") if p]
+    if len(parts) < 2:
+        raise ValueError(
+            f"--set path '{path}' must be SECTION.KEY (optionally nested), e.g. "
+            "global.checkpoints.use_saved_disk_networks_checkpoints=True."
+        )
+    section_name = _CLI_SECTION_ALIASES.get(parts[0])
+    if section_name is None:
+        raise KeyError(
+            f"Unknown --set section '{parts[0]}'. Valid: {sorted(_CLI_SECTION_ALIASES)}."
+        )
+    keys = parts[1:]
+    _validate_config_keys(section_name, {keys[0]: None})  # top-level key check
+    try:
+        value = ast.literal_eval(raw)
+    except (ValueError, SyntaxError):
+        value = raw  # fall back to the raw string
+    node: dict = targets[section_name]
+    for key in keys[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    node[keys[-1]] = value
 
 
 def Test_TSP(input=None, *, overrides=None):
@@ -99,7 +281,7 @@ def Test_TSP(input=None, *, overrides=None):
     best_cost = None if result is None else result["deterministic"]["cost"]
     worst_cost = None if result is None else result["worst"]["cost"]
 
-    global_config = {
+    global_config: GlobalConfig = {
         "MIN_UNUSED_CPU_CORES": 5,
         "n_repetitions": 10,
         "k_order_aggregation_methods": {                    # methods to aggregate the k-order equivalency results into a single value for plotting and comparison, with their parameters (e.g., k value for k-order methods)
@@ -124,6 +306,7 @@ def Test_TSP(input=None, *, overrides=None):
         },
         "benchmark_curve": 1,
         "benchmark_name": "Baseline",
+        "baseline_model": "Bello",      # Bello | A2C | PPO | SAC | None (or None) to disable; if set, the model is evaluated on the TSP matrices and its performance is included in the equivalency table and the learning curves plot for comparison with the DP optimal solution and the RL training curves.
         "plot_smoothing_window": [1, 101, 201, 251, 351],
         "curve_confidence_interval": 0.95,
         "curve_shaded_area_opacity": 0.05,
@@ -152,19 +335,18 @@ def Test_TSP(input=None, *, overrides=None):
         "base_seed": 42,
         "eval_interval": 250,
         "n_eval_episodes": 5,
-        "baseline_model": "Bello",
         "n_use_trained_model": 10,
         "action_selection_method": "sample",
         "trained_model_reseed_seed": None,
     }
 
-    included_algorithms = {
+    included_algorithms: IncludedAlgorithms = {
         "A2C": True,
         "PPO": True,
         "SAC": False,
     }
 
-    a2c_config = {
+    a2c_config: A2CConfig = {
         "gamma": [0.999],                    # list of discount factors to sweep
         "actor_lr": [3.5e-4],
         "actor_hidden_nn": [[64, 64]],
@@ -184,7 +366,7 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
 
-    ppo_config = {
+    ppo_config: PPOConfig = {
         "gamma": [0.99],                    # list of discount factors to sweep
         "actor_lr": [3e-4],                 # actor learning rate(s) to sweep
         "actor_hidden_nn": [[128, 128]],    # actor NN architectures to sweep
@@ -214,7 +396,7 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
 
-    sac_config = {
+    sac_config: SACConfig = {
         "gamma": [0.99],
         "actor_lr": [3e-4],
         "actor_hidden_nn": [[64, 64]],
@@ -244,15 +426,24 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
 
-    # Apply per-ablation overrides (used by the Experiment_*.py sweep scripts).
+    # ── Configuration overrides ──────────────────────────────────────────────
+    # One registry of the editable sections, shared by the validation pass, the
+    # programmatic ``overrides`` and the command-line overrides below.
+    _config_targets: Dict[str, Any] = {
+        "global_config": global_config,
+        "a2c_config": a2c_config,
+        "ppo_config": ppo_config,
+        "sac_config": sac_config,
+        "included_algorithms": included_algorithms,
+    }
+
+    # Validate the in-script config first, so a mistyped key fails fast right
+    # here rather than silently doing nothing deep inside the run.
+    for _section, _values in _config_targets.items():
+        _validate_config_keys(_section, _values)
+
+    # Programmatic per-ablation overrides (used by the Experiment_*.py forks).
     if overrides:
-        _config_targets = {
-            "global_config": global_config,
-            "a2c_config": a2c_config,
-            "ppo_config": ppo_config,
-            "sac_config": sac_config,
-            "included_algorithms": included_algorithms,
-        }
         for _section, _values in overrides.items():
             if _section not in _config_targets:
                 raise KeyError(
@@ -261,7 +452,106 @@ def Test_TSP(input=None, *, overrides=None):
                 )
             if not isinstance(_values, dict):
                 raise TypeError(f"overrides['{_section}'] must be a dict.")
+            _validate_config_keys(_section, _values)
             _config_targets[_section].update(_values)
+
+    # ── Command-line overrides ───────────────────────────────────────────────
+    # Built AFTER the config dicts above so anything passed on the command line
+    # WINS over the values hard-coded in this script (and over the programmatic
+    # ``overrides`` applied just above). Every flag defaults to None, so running
+    # with no flags reproduces the in-script behaviour exactly. parse_known_args
+    # keeps this harmless when Test_TSP is driven by the Ablation Scripts forks
+    # (their argv carries no flags; any unrelated args are ignored, not errored).
+    # List-valued flags define a sweep axis, e.g. --ppo-gamma 0.9 0.99 1.0.
+    cli = argparse.ArgumentParser(
+        prog="Experiment.py",
+        description=(
+            "Run the TSP A2C/PPO/SAC experiment. Each flag overrides the matching "
+            "value defined inside Experiment.py; omit it to keep the in-script "
+            "value. List-valued flags define a sweep axis."
+        ),
+    )
+
+    grp_g = cli.add_argument_group("global_config overrides")
+    grp_g.add_argument("--n-timesteps", type=float, dest="global__n_timesteps",
+                       help="training steps per repetition (e.g. 5e5)")
+    grp_g.add_argument("--n-repetitions", type=int, dest="global__n_repetitions")
+    grp_g.add_argument("--eval-interval", type=int, dest="global__eval_interval")
+    grp_g.add_argument("--n-eval-episodes", type=int, dest="global__n_eval_episodes")
+    grp_g.add_argument("--base-seed", type=int, dest="global__base_seed")
+    grp_g.add_argument("--baseline-model", type=str, dest="global__baseline_model",
+                       help="A2C | PPO | SAC | None")
+    grp_g.add_argument("--n-use-trained-model", type=int, dest="global__n_use_trained_model")
+    grp_g.add_argument("--action-selection-method", type=str,
+                       dest="global__action_selection_method", help="e.g. sample | argmax")
+    grp_g.add_argument("--min-unused-cpu-cores", type=int, dest="global__MIN_UNUSED_CPU_CORES")
+    grp_g.add_argument("--curve-plot", type=_str2bool, nargs="?", const=True,
+                       dest="global__curve_plot")
+    grp_g.add_argument("--animation-plot", type=_str2bool, nargs="?", const=True,
+                       dest="global__animation_plot")
+    grp_g.add_argument("--use-existing-disk-data", type=_str2bool, nargs="?", const=True,
+                       dest="global__use_existing_disk_data")
+
+    cli.add_argument("--algos", nargs="+", choices=["A2C", "PPO", "SAC"], dest="included_algos",
+                     help="enable exactly these algorithms (the rest are disabled)")
+
+    # Common per-algorithm sweep knobs (one group each).
+    for _algo in ("a2c", "ppo", "sac"):
+        grp = cli.add_argument_group(f"{_algo}_config overrides")
+        grp.add_argument(f"--{_algo}-gamma", nargs="+", type=float, dest=f"{_algo}__gamma")
+        grp.add_argument(f"--{_algo}-actor-lr", nargs="+", type=float, dest=f"{_algo}__actor_lr")
+        grp.add_argument(f"--{_algo}-critic-lr", nargs="+", type=float, dest=f"{_algo}__critic_lr")
+
+    # Algorithm-specific scalar sweep knobs.
+    cli.add_argument("--a2c-tn-step", nargs="+", type=int, dest="a2c__TN_step")
+    cli.add_argument("--ppo-gae-lambda", nargs="+", type=float, dest="ppo__gae_lambda")
+    cli.add_argument("--ppo-clip-epsilon", nargs="+", type=float, dest="ppo__clip_epsilon")
+    cli.add_argument("--ppo-n-epochs", nargs="+", type=int, dest="ppo__n_epochs")
+    cli.add_argument("--ppo-entropy-coef", nargs="+", type=float, dest="ppo__entropy_coef")
+    cli.add_argument("--ppo-value-coef", nargs="+", type=float, dest="ppo__value_coef")
+    cli.add_argument("--ppo-rollout-steps", nargs="+", type=int, dest="ppo__rollout_steps")
+    cli.add_argument("--sac-tn-step", nargs="+", type=int, dest="sac__TN_step")
+    cli.add_argument("--sac-alpha", nargs="+", type=float, dest="sac__alpha")
+    cli.add_argument("--sac-alpha-lr", nargs="+", type=float, dest="sac__alpha_lr")
+    cli.add_argument("--sac-tau", nargs="+", type=float, dest="sac__tau")
+    cli.add_argument("--sac-target-entropy-ratio", nargs="+", type=float,
+                     dest="sac__target_entropy_ratio")
+
+    # Generic escape hatch for any key not exposed above, including nested keys
+    # and structured values, e.g.:
+    #   --set ppo.actor_hidden_nn="[[256,256]]"
+    #   --set global.checkpoints.use_saved_disk_networks_checkpoints=True
+    cli.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
+                     dest="cli_set_items",
+                     help="override an arbitrary (optionally nested) config value")
+
+    cli_args, _ = cli.parse_known_args()
+
+    # Fold the populated (non-None) flags into the section dicts. dest names use
+    # the "<section>__<key>" convention so the target section is unambiguous.
+    cli_overrides: Dict[str, dict] = {}
+    for _dest, _value in vars(cli_args).items():
+        if _value is None or _dest in ("included_algos", "cli_set_items"):
+            continue
+        _prefix, _key = _dest.split("__", 1)
+        cli_overrides.setdefault(_CLI_SECTION_ALIASES[_prefix], {})[_key] = _value
+
+    if cli_args.included_algos is not None:
+        cli_overrides.setdefault("included_algorithms", {}).update(
+            {name: (name in cli_args.included_algos) for name in ("A2C", "PPO", "SAC")}
+        )
+
+    for _section, _values in cli_overrides.items():
+        _validate_config_keys(_section, _values)
+        _config_targets[_section].update(_values)
+
+    # Generic / nested --set overrides applied last (highest precedence).
+    for _item in cli_args.cli_set_items:
+        _apply_set_item(_config_targets, _item)
+
+    # Final safety re-validation after every override layer.
+    for _section, _values in _config_targets.items():
+        _validate_config_keys(_section, _values)
 
     os.environ["MIN_UNUSED_CPU_CORES"] = str(int(global_config.get("MIN_UNUSED_CPU_CORES", 2)))
 
