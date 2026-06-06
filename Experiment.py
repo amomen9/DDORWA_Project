@@ -112,6 +112,7 @@ class GlobalConfig(TypedDict, total=False):
     TSP_Worst_Cost: Optional[float]
     use_existing_disk_data: bool
     checkpoints: Dict[str, bool]
+    match_training_matrices: bool
     Environment: Any
     n_timesteps: float
     max_episode_length: int
@@ -325,19 +326,26 @@ def Test_TSP(input=None, *, overrides=None):
         #   skip_selection_hyperparameter_match -> relax the exact-metadata match
         #       to "largest n_timesteps among n_actions-compatible candidates";
         #       use this for repeated continuation runs.
+        #   match_training_matrices -> also key checkpoint matching on the
+        #       instance-defining matrices (duration / inclusion / potential-
+        #       uncertainty): a saved actor/critic is reused only if it was
+        #       trained on the same instance. Excel-results matching always keys
+        #       on these matrices regardless of this flag. Set False to restore
+        #       the legacy n_actions/architecture-only checkpoint matching.
         "checkpoints": {
             "use_saved_disk_networks_checkpoints": True,
             "skip_selection_hyperparameter_match": True,
+            "match_training_matrices": True,
         },
         "Environment": dp_env,
         "n_timesteps": 5e5,
         "max_episode_length": dp_env.n_cities + 1,
         "base_seed": 42,
         "eval_interval": 250,
-        "n_eval_episodes": 5,
-        "n_use_trained_model": 10,
-        "action_selection_method": "sample",
-        "trained_model_reseed_seed": None,
+        "n_eval_episodes": 5,                   # number of episodes to run for evaluation at each eval_interval during training; this controls how many times we evaluate the trained model on the TSP environment at each evaluation point, and can affect the stability and reliability of the evaluation results.
+        "n_use_trained_model": 10,              # number of evaluation episodes to run when evaluating the trained model on the TSP matrices; this controls how many times we run the trained model on the TSP environment to compute an average cost for comparison with the DP optimal solution and the baseline model, and can affect the stability and reliability of the evaluation results.
+        "action_selection_method": "sample",    # "sample"/"argmax". "sample" for sampling from the policy's action distribution, "argmax" for always choosing the action with the highest probability; this controls how actions are selected during evaluation of the trained model on the TSP matrices, and can affect the performance of the trained model compared to the DP optimal solution and the baseline model.
+        "trained_model_reseed_seed": None,      # Optional seed for reseeding the environment when evaluating the trained model on the TSP matrices. If set, this ensures that the evaluation is reproducible and not affected by stochasticity in the environment; if None, no reseeding is done and the evaluation may yield different results across runs due to environment randomness.
     }
 
     included_algorithms: IncludedAlgorithms = {

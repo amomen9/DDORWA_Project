@@ -50,6 +50,7 @@ from .Library_env_elements import (
     generate_random_duration_matrix,
     generate_random_potential_uncertainty_matrix,
     generate_random_inclusion_matrix,
+    env_matrices_text_and_hash,
 )
 
 
@@ -79,6 +80,14 @@ EXCLUDED_GLOBAL_CONFIG_KEYS = frozenset({
 EXCLUDED_ALGO_CONFIG_KEYS = frozenset({
     "legend_parameters",
 })
+
+# Project-config sheet rows describing the instance-defining matrices. The full
+# matrices are stored as text (provenance), while ``INSTANCE_MATRIX_HASH_KEY`` is
+# the value actually compared when deciding whether on-disk results match the
+# running instance. Matrix matching for Excel results is unconditional.
+INSTANCE_SCOPE = "instance"
+INSTANCE_MATRIX_HASH_KEY = "instance_matrix_hash"
+INSTANCE_MATRIX_TEXT_KEY = "instance_matrices_text"
 
 
 # ── Workbook style constants (sample-template defaults) ───────────────────────
@@ -253,28 +262,46 @@ def _write_project_config_sheet(workbook, global_config: dict[str, Any] | None, 
         worksheet.cell(row, 3, value_text)
         row += 1
 
+    # Instance-defining matrices: full text (provenance) plus the compared hash.
+    env = (global_config or {}).get("Environment")
+    matrices_text, matrices_hash = env_matrices_text_and_hash(env)
+    if matrices_hash is not None:
+        worksheet.cell(row, 1, INSTANCE_SCOPE)
+        worksheet.cell(row, 2, INSTANCE_MATRIX_HASH_KEY)
+        worksheet.cell(row, 3, matrices_hash)
+        row += 1
+        worksheet.cell(row, 1, INSTANCE_SCOPE)
+        worksheet.cell(row, 2, INSTANCE_MATRIX_TEXT_KEY)
+        worksheet.cell(row, 3, matrices_text)
+        row += 1
+
     worksheet.column_dimensions[get_column_letter(1)].width = 10
     worksheet.column_dimensions[get_column_letter(2)].width = 28
     worksheet.column_dimensions[get_column_letter(3)].width = 60
     worksheet.sheet_state = "hidden"
 
 
-def _read_project_config_sheet(filepath: str) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+def _read_project_config_sheet(
+    filepath: str,
+) -> tuple[dict[str, str] | None, dict[str, str] | None, dict[str, str]]:
     """Read the project-config metadata sheet from a workbook.
 
-    Returns (global_dict, algo_dict). Both are None when the sheet is absent
-    or the workbook can't be opened.
+    Returns ``(global_dict, algo_dict, instance_dict)``. ``global_dict`` and
+    ``algo_dict`` are None when the sheet is absent or the workbook can't be
+    opened; ``instance_dict`` is always a dict (empty when no instance rows are
+    present, e.g. legacy workbooks).
     """
     try:
         workbook = load_workbook(filepath, read_only=True, data_only=True)
     except Exception:
-        return None, None
+        return None, None, {}
     try:
         if PROJECT_CONFIG_SHEET not in workbook.sheetnames:
-            return None, None
+            return None, None, {}
         worksheet = workbook[PROJECT_CONFIG_SHEET]
         global_dict: dict[str, str] = {}
         algo_dict: dict[str, str] = {}
+        instance_dict: dict[str, str] = {}
         for row in worksheet.iter_rows(min_row=2, values_only=True):
             if row is None or len(row) < 3:
                 continue
@@ -287,7 +314,9 @@ def _read_project_config_sheet(filepath: str) -> tuple[dict[str, str] | None, di
                 global_dict[key_text] = value_text
             elif scope == "algo":
                 algo_dict[key_text] = value_text
-        return global_dict, algo_dict
+            elif scope == INSTANCE_SCOPE:
+                instance_dict[key_text] = value_text
+        return global_dict, algo_dict, instance_dict
     finally:
         workbook.close()
 
@@ -307,9 +336,14 @@ def _verify_project_config(
     - Keys in ``EXCLUDED_GLOBAL_CONFIG_KEYS`` / ``EXCLUDED_ALGO_CONFIG_KEYS`` are skipped.
     - For ``global:n_timesteps`` the disk value must be >= the running value
       (longer training on disk is acceptable; shorter is not).
+    - The instance-defining matrices (duration / inclusion / potential-uncertainty)
+      must match: the workbook's recorded ``instance_matrix_hash`` must equal the
+      running environment's. A workbook produced on a different instance (or a
+      legacy workbook with no recorded matrices) is rejected. This check is
+      skipped only when the running config carries no Environment to hash.
     - All other keys must match by normalized text.
     """
-    disk_global, disk_algo = _read_project_config_sheet(filepath)
+    disk_global, disk_algo, disk_instance = _read_project_config_sheet(filepath)
     if disk_global is None and disk_algo is None:
         return {"__missing_metadata__": ("(not present)", "(required)")}
 
@@ -317,6 +351,19 @@ def _verify_project_config(
     running_algo = _filter_config_for_comparison(algo_config, EXCLUDED_ALGO_CONFIG_KEYS)
 
     mismatches: dict[str, tuple[Any, Any]] = {}
+
+    # Instance-matrix gate: compare the running environment's matrix hash against
+    # the one recorded in the workbook. Only enforced when we can hash the
+    # running environment (otherwise there is nothing to compare against).
+    _running_env = (global_config or {}).get("Environment")
+    _, running_matrix_hash = env_matrices_text_and_hash(_running_env)
+    if running_matrix_hash is not None:
+        disk_matrix_hash = (disk_instance or {}).get(INSTANCE_MATRIX_HASH_KEY)
+        if disk_matrix_hash != running_matrix_hash:
+            mismatches[f"{INSTANCE_SCOPE}:{INSTANCE_MATRIX_HASH_KEY}"] = (
+                disk_matrix_hash if disk_matrix_hash is not None else "(not present)",
+                running_matrix_hash,
+            )
 
     for key in sorted(set(running_global) | set(disk_global or {})):
         disk_val = (disk_global or {}).get(key)

@@ -90,13 +90,21 @@ def run_selected_experiments(
     #       "skip_selection_hyperparameter_match": bool,
     #   }
     # The legacy flat keys are still accepted as a fallback.
+    # 'match_training_matrices' additionally keys checkpoint matching on the
+    # instance-defining matrices (duration / inclusion / potential-uncertainty):
+    # when True a saved actor/critic is only reused if it was trained on the same
+    # instance. Excel-results matching always keys on the matrices; this flag
+    # governs the checkpoint path only. Default True (correctness); set False to
+    # restore the legacy n_actions/architecture-only checkpoint matching.
     _ckpt_cfg = gc.get("checkpoints")
     if isinstance(_ckpt_cfg, dict):
         use_saved_disk_networks_checkpoints = bool(_ckpt_cfg.get("use_saved_disk_networks_checkpoints", False))
         skip_selection_hyperparameter_match = bool(_ckpt_cfg.get("skip_selection_hyperparameter_match", False))
+        match_training_matrices = bool(_ckpt_cfg.get("match_training_matrices", gc.get("match_training_matrices", True)))
     else:
         use_saved_disk_networks_checkpoints = bool(gc.get("use_saved_disk_networks_checkpoints", False))
         skip_selection_hyperparameter_match = bool(gc.get("skip_selection_hyperparameter_match", False))
+        match_training_matrices = bool(gc.get("match_training_matrices", True))
     # Set True once we confirm at least one worker will actually continue from a
     # saved checkpoint. Stays False when reuse is off, or reuse is on but no saved
     # network matched (a fresh run), which keeps results out of the continuation dir.
@@ -402,6 +410,7 @@ def run_selected_experiments(
                 eval_interval=eval_interval,
                 max_episode_length=max_episode_length,
                 skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+                match_training_matrices=match_training_matrices,
             ) > 0
         _run_pending_parallel(
             env=env,
@@ -414,6 +423,7 @@ def run_selected_experiments(
             setting_results=setting_results,
             use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
             skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+            match_training_matrices=match_training_matrices,
         )
 
     for algo_upper in algos_needing_save:
@@ -737,6 +747,8 @@ def _build_pg_checkpoint_metadata(
     value_coef=None,
     rollout_steps=None,
     TN_step=None,
+    instance_matrices_text=None,
+    instance_matrix_hash=None,
 ):
     """Build the sidecar metadata dict for an actor/critic checkpoint.
 
@@ -744,6 +756,13 @@ def _build_pg_checkpoint_metadata(
     matches against it) so both stay in lock-step. ``n_actions`` is the strict
     field: it encodes the TSP instance size and is what makes a checkpoint
     weight-compatible with the current environment.
+
+    When ``match_training_matrices`` is enabled the caller passes
+    ``instance_matrices_text`` / ``instance_matrix_hash`` (computed from the
+    environment's duration / inclusion / potential-uncertainty matrices); the
+    hash then joins the strict-field gate so a checkpoint trained on a different
+    instance is never reused. When matrix matching is off both are ``None`` and
+    the metadata is identical to before.
     """
     md = {
         "algo_type": str(policy_based_method).upper(),
@@ -757,6 +776,10 @@ def _build_pg_checkpoint_metadata(
         "n_timesteps": int(n_timesteps),
         "use_saved_disk_networks_checkpoints": bool(use_saved_disk_networks_checkpoints),
     }
+    if instance_matrix_hash is not None:
+        md["instance_matrix_hash"] = str(instance_matrix_hash)
+        if instance_matrices_text is not None:
+            md["instance_matrices_text"] = str(instance_matrices_text)
     if component == "Critic" or str(policy_based_method).lower() in ("a2c", "sac", "ppo"):
         md["critic_hidden_nn"] = np.asarray(critic_hidden_nn, dtype=np.int32).tolist()
         md["critic_lr"] = float(critic_lr)
@@ -783,6 +806,7 @@ def _report_checkpoint_loads(
     eval_interval,
     max_episode_length,
     skip_selection_hyperparameter_match,
+    match_training_matrices=True,
 ):
     """Print which actor checkpoints each (setting, rep) worker will load.
 
@@ -794,8 +818,13 @@ def _report_checkpoint_loads(
         tsp_actor_checkpoint_path,
         resolve_continuation_source,
     )
+    from .Library_env_elements import env_matrices_text_and_hash
 
     n_actions = int(getattr(env, "n_actions"))
+    if match_training_matrices:
+        _instance_text, _instance_hash = env_matrices_text_and_hash(env)
+    else:
+        _instance_text, _instance_hash = None, None
     resolved_count = 0  # number of (setting, rep) workers that will actually continue from a saved checkpoint
     print("Checkpoint reuse enabled - resolving saved networks to continue from:")
     for sp, (_global_idx, job) in enumerate(pending_settings):
@@ -829,6 +858,8 @@ def _report_checkpoint_loads(
                 value_coef=kw.get("value_coef"),
                 rollout_steps=kw.get("rollout_steps"),
                 TN_step=kw.get("TN_step"),
+                instance_matrices_text=_instance_text,
+                instance_matrix_hash=_instance_hash,
             )
             source = resolve_continuation_source(
                 checkpoint_path=actor_ck.file_path,
@@ -883,6 +914,7 @@ def _run_single_repetition(
     checkpoint_suffix=None,
     use_saved_disk_networks_checkpoints=False,
     skip_selection_hyperparameter_match=False,
+    match_training_matrices=True,
 ):
     """Run one TSP training repetition (pickle-safe for ProcessPoolExecutor)."""
 
@@ -916,6 +948,11 @@ def _run_single_repetition(
         _critic_ck = tsp_critic_checkpoint_path(
             algo_type=_ckpt_algo_dir, rep_index=rep_index, checkpoint_suffix=checkpoint_suffix
         )
+        if match_training_matrices:
+            from .Library_env_elements import env_matrices_text_and_hash
+            _instance_text, _instance_hash = env_matrices_text_and_hash(env)
+        else:
+            _instance_text, _instance_hash = None, None
         _md_common = dict(
             policy_based_method=policy_based_method,
             actor_hidden_nn=actor_hidden_nn,
@@ -935,6 +972,8 @@ def _run_single_repetition(
             value_coef=value_coef,
             rollout_steps=rollout_steps,
             TN_step=TN_step,
+            instance_matrices_text=_instance_text,
+            instance_matrix_hash=_instance_hash,
         )
         _actor_md = _build_pg_checkpoint_metadata(component="Actor", **_md_common)
         _critic_md = _build_pg_checkpoint_metadata(component="Critic", **_md_common)

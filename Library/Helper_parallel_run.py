@@ -31,6 +31,7 @@ def _run_pending_parallel(
     ],
     use_saved_disk_networks_checkpoints: bool = False,
     skip_selection_hyperparameter_match: bool = False,
+    match_training_matrices: bool = True,
 ):
     """Run all pending (setting × rep) tasks in a single flat ProcessPoolExecutor.
 
@@ -92,6 +93,7 @@ def _run_pending_parallel(
                         checkpoint_suffix=f"S{sp + 1}",
                         use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
                         skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+                        match_training_matrices=match_training_matrices,
                     )
                     futures[future] = (sp, r)
 

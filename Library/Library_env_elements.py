@@ -18,6 +18,74 @@ Tour and subset utilities:
 import numpy as np
 import random
 import itertools
+import json
+import hashlib
+
+
+# ── Instance-identity signature (duration / inclusion / potential-uncertainty) ──
+#
+# The three matrices below fully define the *deterministic* structure of a TSP
+# instance (the per-episode noise is reseeded separately and is not part of the
+# instance identity). Results and network checkpoints saved to disk are only
+# valid for the instance they were produced on, so every disk-load matching rule
+# keys on these three matrices. We keep the full matrices as human-readable text
+# (for provenance) but compare a compact hash of them (robust to float
+# formatting / row ordering, cheap to store and equate).
+
+_INSTANCE_MATRIX_KEYS = (
+    "duration_matrix",
+    "uncertainty_inclusion_matrix",
+    "potential_uncertainty_matrix",
+)
+
+
+def matrices_text_and_hash(
+    duration_matrix,
+    uncertainty_inclusion_matrix,
+    potential_uncertainty_matrix,
+    *,
+    decimals: int = 6,
+):
+    """Return ``(text, hash)`` capturing the three instance-defining matrices.
+
+    ``text`` is a stable, human-readable JSON dump of the full (rounded) matrices;
+    ``hash`` is a SHA1 over that same canonical text. Values are rounded to
+    ``decimals`` places first so that cosmetic float noise does not change the
+    signature. Returns ``(None, None)`` if any matrix is missing.
+    """
+    if (
+        duration_matrix is None
+        or uncertainty_inclusion_matrix is None
+        or potential_uncertainty_matrix is None
+    ):
+        return None, None
+
+    def _rounded_list(matrix):
+        return np.round(np.asarray(matrix, dtype=float), decimals).tolist()
+
+    payload = {
+        "duration_matrix": _rounded_list(duration_matrix),
+        "uncertainty_inclusion_matrix": _rounded_list(uncertainty_inclusion_matrix),
+        "potential_uncertainty_matrix": _rounded_list(potential_uncertainty_matrix),
+    }
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    return text, digest
+
+
+def env_matrices_text_and_hash(env, *, decimals: int = 6):
+    """Convenience wrapper: compute :func:`matrices_text_and_hash` from an
+    environment exposing ``duration_matrix``, ``uncertainty_inclusion_matrix``
+    and ``potential_uncertainty_matrix``. Returns ``(None, None)`` when ``env``
+    is missing any of them."""
+    if env is None:
+        return None, None
+    return matrices_text_and_hash(
+        getattr(env, "duration_matrix", None),
+        getattr(env, "uncertainty_inclusion_matrix", None),
+        getattr(env, "potential_uncertainty_matrix", None),
+        decimals=decimals,
+    )
 
 
 def stochasticity_distribution_sampler(lower_bound=0, upper_bound=1, distribution_type="uniform", seed=None):

@@ -213,10 +213,21 @@ def _resolve_non_overwriting_path(checkpoint_path: str) -> str:
 
 
 _LOOSE_TIMESTEPS_KEYS = ("n_timesteps", "n_env_steps")
+
+# Instance-identity fields. When ``match_training_matrices`` is enabled the
+# checkpoint metadata carries the full instance matrices as text (provenance)
+# plus a hash that is the value actually compared. A checkpoint trained on a
+# different TSP instance must never be reused, so the hash is enforced even under
+# loose matching (it joins the strict-field gate below). The full text is
+# excluded from exact-match equality since the hash already represents it.
+_INSTANCE_HASH_KEY = "instance_matrix_hash"
+_INSTANCE_TEXT_KEY = "instance_matrices_text"
+
 # Keys recorded in the sidecar for provenance / loose-match preference but
 # irrelevant to weight compatibility, so excluded from exact-match equality.
 _EXACT_MATCH_EXCLUDED_KEYS = (
     "use_saved_disk_networks_checkpoints",
+    _INSTANCE_TEXT_KEY,
 )
 
 
@@ -263,11 +274,30 @@ def _n_actions_match(candidate_metadata, target_metadata) -> bool:
     return _get_n_actions(candidate_metadata) == _get_n_actions(target_metadata)
 
 
+def _instance_hash_match(candidate_metadata, target_metadata) -> bool:
+    """Instance-identity gate. When the target records an instance-matrix hash
+    (i.e. ``match_training_matrices`` was on for this run), a candidate must carry
+    the identical hash: a checkpoint trained on a different TSP instance must
+    never be reused, even under loose matching. When the target has no hash
+    (matrix matching disabled), this gate is a no-op."""
+    if not isinstance(target_metadata, dict):
+        return False
+    target_hash = target_metadata.get(_INSTANCE_HASH_KEY)
+    if target_hash is None:
+        return True
+    if not isinstance(candidate_metadata, dict):
+        return False
+    return candidate_metadata.get(_INSTANCE_HASH_KEY) == target_hash
+
+
 def _candidate_passes_strict_fields(candidate_metadata, target_metadata) -> bool:
     """Strict-match gate enforced under any circumstances (exact or loose):
     the candidate's ``n_actions`` and hidden-layer architecture must equal the
-    target's, since both determine weight-shape compatibility."""
+    target's (both determine weight-shape compatibility), and -- when the run
+    enabled matrix matching -- its instance-matrix hash must match too."""
     if not _n_actions_match(candidate_metadata, target_metadata):
+        return False
+    if not _instance_hash_match(candidate_metadata, target_metadata):
         return False
     for key in _ARCHITECTURE_STRICT_KEYS:
         if key in target_metadata and candidate_metadata.get(key) != target_metadata.get(key):
@@ -296,9 +326,12 @@ def _component_hidden_widths(metadata) -> tuple[int, ...] | None:
 
 def _candidate_is_convertible(candidate_metadata, target_metadata) -> bool:
     """Width-resize gate: the candidate can be Net2Net-converted onto the target
-    architecture. Requires the same ``n_actions`` and the same number of hidden
-    layers (depth); the per-layer widths may differ."""
+    architecture. Requires the same ``n_actions``, the same instance-matrix hash
+    (when matrix matching is on) and the same number of hidden layers (depth);
+    the per-layer widths may differ."""
     if not _n_actions_match(candidate_metadata, target_metadata):
+        return False
+    if not _instance_hash_match(candidate_metadata, target_metadata):
         return False
     candidate_widths = _component_hidden_widths(candidate_metadata)
     target_widths = _component_hidden_widths(target_metadata)
