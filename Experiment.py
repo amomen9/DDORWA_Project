@@ -568,12 +568,16 @@ def Test_TSP(input=None, *, overrides=None):
         _baseline_upper = str(_baseline_model).upper()
         if _baseline_upper == "NONE":
             pass
+        elif _baseline_upper == "BELLO":
+            # Pointer-Network baseline; handled as a dedicated path inside
+            # run_selected_experiments, not as an included A2C/SAC/PPO experiment.
+            pass
         elif _baseline_upper in included_algorithms:
             included_algorithms[_baseline_upper] = True
         else:
             raise ValueError(
                 f"Unknown baseline_model '{_baseline_model}'. "
-                "Use one of: A2C, SAC, PPO, NONE (or None)."
+                "Use one of: A2C, SAC, PPO, Bello, NONE (or None)."
             )
 
     algo_order = ["A2C", "SAC", "PPO"]
@@ -590,7 +594,10 @@ def Test_TSP(input=None, *, overrides=None):
 
     _baseline_for_eval = global_config.get("baseline_model")
     _baseline_upper_for_eval = str(_baseline_for_eval).upper() if _baseline_for_eval else None
-    if result is not None and _baseline_upper_for_eval and _baseline_upper_for_eval not in {"NONE"}:
+    # The equivalency-table append below evaluates a saved Policy_NN actor; the
+    # Bello baseline uses a Pointer Network (its own curve + reconstructed-route
+    # plot are produced inside run_selected_experiments), so skip it here.
+    if result is not None and _baseline_upper_for_eval and _baseline_upper_for_eval not in {"NONE", "BELLO"}:
         algo_cfg_lookup = {
             "A2C": a2c_config,
             "SAC": sac_config,

@@ -180,3 +180,66 @@ def convert_state_dict_into_model(
         converted[key] = converted[key].to(device=target_state[key].device)
     model.load_state_dict(converted, strict=True)
     return converted
+
+
+# ── Down conversion (narrowing only) ─────────────────────────────────────────
+#
+# The checkpoint loader (:mod:`Library_checkpointing`) reuses a saved network of a
+# different size *only* when the saved (disk) network is at least as wide as the
+# configured architecture, in which case it is narrowed down to fit. A saved
+# network that is smaller than the configured one is never widened up - that trial
+# trains from scratch instead. The helpers below enforce that one-directional
+# policy on top of the general (widen-or-narrow) ``convert_state_dict`` above.
+
+def _hidden_widths_geq(source_widths, target_widths) -> bool:
+    """True when ``source_widths`` and ``target_widths`` have the same depth and
+    every source hidden layer is at least as wide as the matching target layer."""
+    return (
+        len(source_widths) == len(target_widths)
+        and all(int(s) >= int(t) for s, t in zip(source_widths, target_widths))
+    )
+
+
+def down_convert_state_dict(source_state_dict, target_state_dict) -> dict:
+    """Narrow a *wider-or-equal* source MLP onto ``target_state_dict``'s smaller
+    architecture and return a state dict that loads cleanly into the target
+    (``strict=True``).
+
+    This is the lossy narrowing branch of :func:`convert_state_dict` made explicit
+    and one-directional: every hidden layer of the source must be at least as wide
+    as the target's (with matching depth, input dim and output dim). If any target
+    layer is *wider* than the source - which would require function-preserving
+    widening - :class:`NetworkConversionError` is raised, because the project's
+    checkpoint policy is to train such a trial from scratch rather than widen a
+    smaller saved network up to the configured size."""
+    src_chain = _linear_chain(source_state_dict)
+    tgt_chain = _linear_chain(target_state_dict)
+    if len(src_chain) < 2 or len(tgt_chain) < 2:
+        raise NetworkConversionError(
+            f"Both networks must have at least two linear layers "
+            f"(source has {len(src_chain)}, target has {len(tgt_chain)})."
+        )
+    _s_in, s_hidden, _s_out = _chain_dims(src_chain, source_state_dict)
+    _t_in, t_hidden, _t_out = _chain_dims(tgt_chain, target_state_dict)
+    if not _hidden_widths_geq(s_hidden, t_hidden):
+        raise NetworkConversionError(
+            f"Not a down conversion: source hidden widths {s_hidden} are not all "
+            f">= target widths {t_hidden}; widening is disallowed (train from scratch)."
+        )
+    # Source is wider-or-equal everywhere, so convert_state_dict only ever narrows
+    # or no-ops per layer here; seed / symmetry-break noise are irrelevant (no
+    # widening replication happens).
+    return convert_state_dict(source_state_dict, target_state_dict)
+
+
+def down_convert_state_dict_into_model(*, source_state_dict, model: torch.nn.Module) -> dict:
+    """Down-convert (narrow) ``source_state_dict`` onto ``model``'s smaller-or-equal
+    architecture and load it in place (``strict=True``). Raises
+    :class:`NetworkConversionError` if the source is narrower than ``model`` in any
+    hidden layer. Returns the converted state dict that was loaded."""
+    target_state = model.state_dict()
+    converted = down_convert_state_dict(source_state_dict, target_state)
+    for key in converted:
+        converted[key] = converted[key].to(device=target_state[key].device)
+    model.load_state_dict(converted, strict=True)
+    return converted

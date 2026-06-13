@@ -77,8 +77,25 @@ objective and mirrored node features coincide with the undirected/coordinate
 formulation, so the modified Bello optimises the same problem the original did
 (verified numerically against the original Euclidean `stack_l_fast`).
 
-> Parent-side integration (single-instance retraining as the benchmark baseline,
-> disk save/load with the matching rules above, `use_existing_disk_data` forced
-> on for Bello, and post-training symmetrisation → MDS coordinate reconstruction
-> for plotting) is being wired into the experiment runner; this section will be
-> extended as that lands.
+### Parent-side integration
+
+Setting `global_config['baseline_model'] = 'Bello'` runs the baseline through the
+main experiment runner ([Library/Library_bello_baseline.py](Library/Library_bello_baseline.py)):
+
+- **Trains on the same fixed `duration_matrix`** under the main-repo standards
+  (`eval_interval`, `n_timesteps`, `n_repetitions`, `max_episode_length`,
+  `base_seed`) with Bello's immutable hyperparameters; `n_repetitions`
+  independent retrainings are aggregated into one mean **benchmark curve** drawn
+  against the RL learning curves. Bello's `steps` budget is mapped onto the
+  shared env-step x-grid so the curve overlays the RL curves.
+- **Disk reuse** mirrors the other algorithms: results are saved to / loaded
+  from `data sheets/BELLO.xlsx` and per-rep actors to `Checkpoints/TSP/BELLO/`,
+  matched on the project config, the instance-matrix hash and the per-sheet
+  hyperparameters. For Bello `use_existing_disk_data` is **always honoured as
+  True** — a matching workbook short-circuits retraining regardless of the global
+  flag.
+- **Plotting** reconstructs 2-D coordinates from the best tour found, via the
+  route-preserving symmetrisation + classical-MDS embedding in
+  [Library/Library_bello_plot.py](Library/Library_bello_plot.py)
+  (`<plots>/BELLO_route_reconstructed.png`). This coordinate reconstruction is a
+  reusable utility and works for any algorithm's found route.

@@ -324,20 +324,36 @@ def _component_hidden_widths(metadata) -> tuple[int, ...] | None:
         return None
 
 
+def _is_down_convertible(
+    candidate_widths: tuple[int, ...] | None,
+    target_widths: tuple[int, ...] | None,
+) -> bool:
+    """True when a *wider-or-equal* candidate can be narrowed (down-converted) onto
+    the target: same depth, and every candidate hidden layer at least as wide as
+    the matching target layer. A candidate that is narrower in any layer would
+    require widening the saved network up to the configured size, which the project
+    forbids - such a trial trains from scratch instead."""
+    if not candidate_widths or not target_widths:
+        return False
+    if len(candidate_widths) != len(target_widths):
+        return False
+    return all(c >= t for c, t in zip(candidate_widths, target_widths))
+
+
 def _candidate_is_convertible(candidate_metadata, target_metadata) -> bool:
-    """Width-resize gate: the candidate can be Net2Net-converted onto the target
+    """Down-conversion gate: the candidate can be *narrowed* onto the target
     architecture. Requires the same ``n_actions``, the same instance-matrix hash
-    (when matrix matching is on) and the same number of hidden layers (depth);
-    the per-layer widths may differ."""
+    (when matrix matching is on), the same number of hidden layers (depth), and
+    every candidate hidden layer at least as wide as the target's. A candidate
+    smaller than the target in any layer is rejected here (the trial then trains
+    from scratch) - only down conversions are allowed, never widening."""
     if not _n_actions_match(candidate_metadata, target_metadata):
         return False
     if not _instance_hash_match(candidate_metadata, target_metadata):
         return False
     candidate_widths = _component_hidden_widths(candidate_metadata)
     target_widths = _component_hidden_widths(target_metadata)
-    if not candidate_widths or not target_widths:
-        return False
-    return len(candidate_widths) == len(target_widths)
+    return _is_down_convertible(candidate_widths, target_widths)
 
 
 def has_strict_field_candidate(*, checkpoint_path: str, target_metadata: dict) -> bool:
@@ -463,11 +479,13 @@ def resolve_matching_checkpoint_path(
 def resolve_convertible_checkpoint_path(
     checkpoint_path: str, target_metadata: dict | None
 ) -> tuple[str | None, tuple[int, ...] | None]:
-    """Find the best width-compatible checkpoint to Net2Net-convert from when no
-    same-size checkpoint exists.
+    """Find the best checkpoint to *down-convert* (narrow) from when no same-size
+    checkpoint exists.
 
-    Candidates must share the target's ``n_actions`` and hidden-layer *depth*
-    (their widths may differ). Preference, highest first:
+    Candidates must share the target's ``n_actions`` and hidden-layer *depth* and
+    be at least as wide as the target in every hidden layer; a saved network that
+    is strictly smaller in any layer is not reused (its trial trains from scratch).
+    Preference, highest first:
       1. exact-architecture candidates (a no-op conversion / direct load),
       2. continuation-produced candidates (``use_saved_disk_networks_checkpoints``),
       3. the most-trained candidate (largest ``n_timesteps``),
@@ -528,9 +546,11 @@ def resolve_continuation_source(
     """Decide how the current model should be warm-started from disk.
 
     Tier 1 - a same-size checkpoint (exact or loose match, both architecture
-    gated): load it directly. Tier 2 - otherwise the best width-compatible
-    checkpoint: load it and resize its weights onto the current architecture.
-    Returns ``None`` when nothing compatible exists (train from scratch)."""
+    gated): load it directly. Tier 2 - otherwise the best *wider-or-equal*
+    checkpoint: load it and down-convert (narrow) its weights onto the current
+    architecture. A saved network smaller than the configured architecture is
+    never widened; when no same-size or wider checkpoint exists this returns
+    ``None`` and the trial trains from scratch."""
     same_size = resolve_matching_checkpoint_path(
         checkpoint_path=checkpoint_path,
         metadata=metadata,
@@ -610,13 +630,15 @@ def load_payload_for_continuation(
 
     A *same-size* checkpoint is loaded directly and its path is returned so the
     caller overwrites it in place (continuing its timestep count). If only a
-    *different-size* checkpoint exists, its weights are resized onto ``model``'s
-    architecture (Net2Net warm-start) and ``(None, None)`` is returned, so the
-    caller leaves that source file untouched and saves the trained result as a
-    new same-size checkpoint beside it.
+    *wider* checkpoint exists, its weights are down-converted (narrowed) onto
+    ``model``'s architecture and ``(None, None)`` is returned, so the caller leaves
+    that source file untouched and saves the trained result as a new same-size
+    checkpoint beside it. A saved network smaller than ``model`` is never widened;
+    when nothing same-size or wider matches, ``(None, None)`` is returned and the
+    trial trains from scratch.
 
     Returns ``(resolved_path, loaded_timesteps)`` for a direct load, or
-    ``(None, None)`` when the model was resized from a different-size source or
+    ``(None, None)`` when the model was down-converted from a wider source or
     nothing compatible was found."""
     source = resolve_continuation_source(
         checkpoint_path=checkpoint_path,
@@ -631,13 +653,13 @@ def load_payload_for_continuation(
         model.load_state_dict(state, strict=True)
         return source.path, read_checkpoint_timesteps(source.path)
 
-    from .Library_network_conversion import convert_state_dict_into_model
+    from .Library_network_conversion import down_convert_state_dict_into_model
 
-    convert_state_dict_into_model(source_state_dict=state, model=model)
+    down_convert_state_dict_into_model(source_state_dict=state, model=model)
     print(
-        f"  [checkpoint] resized {os.path.relpath(source.path)} "
+        f"  [checkpoint] down-converted {os.path.relpath(source.path)} "
         f"{list(source.source_hidden or [])} -> {list(source.target_hidden or [])} "
-        f"(Net2Net warm-start; source kept, trained result saved separately)"
+        f"(narrowed warm-start; source kept, trained result saved separately)"
     )
     return None, None
 

@@ -135,7 +135,11 @@ def run_selected_experiments(
 
     baseline_model = gc.get("baseline_model", None)
     baseline_algo_upper = str(baseline_model).upper() if baseline_model else None
-    if baseline_algo_upper is not None:
+    # "BELLO" is a dedicated Pointer-Network baseline handled separately below
+    # (it is not a policy-gradient algorithm, so it must not enter the A2C/SAC/PPO
+    # job-building / parallel-run path). Other baselines are run as a normal
+    # experiment whose curve is then reused as the benchmark.
+    if baseline_algo_upper is not None and baseline_algo_upper != "BELLO":
         already_listed = {str(e).upper() for e in experiments}
         if baseline_algo_upper not in already_listed:
             experiments = list(experiments) + [baseline_algo_upper]
@@ -451,6 +455,41 @@ def run_selected_experiments(
             lc_mean_baseline, _lc_std_baseline, ts_baseline = baseline_result[:3]
             benchmark_steps = np.asarray(ts_baseline, dtype=np.int32)
             benchmark_returns_raw = np.asarray(lc_mean_baseline, dtype=np.float32)
+            for pc in plot_configs:
+                smoothed = cast(np.ndarray, _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"])))
+                if optimum_return is not None:
+                    smoothed = cast(np.ndarray, np.minimum(smoothed, float(optimum_return)))
+                pc["benchmark_steps"] = benchmark_steps
+                pc["benchmark_returns"] = smoothed
+
+    # ── Bello Pointer-Network baseline ───────────────────────────────────────
+    # Trained on the same fixed instance under the main-repo standards; its mean
+    # curve becomes the benchmark. Disk reuse uses the same matching rules as the
+    # other algorithms, but 'use_existing_disk_data' is always honoured as True
+    # for Bello (a matching BELLO.xlsx short-circuits retraining regardless of
+    # the global flag).
+    if baseline_algo_upper == "BELLO":
+        from .Library_bello_baseline import run_bello_baseline
+
+        bello_result = run_bello_baseline(
+            env=env,
+            global_config=gc,
+            n_repetitions=n_repetitions,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            max_episode_length=max_episode_length,
+            base_seed=base_seed,
+            data_sheets_dir=data_sheets_dir,
+            plots_dir="plots",
+            format_sheets=format_sheets,
+            formatted_sheets=formatted_sheets,
+            match_training_matrices=match_training_matrices,
+            optimum_return=optimum_return,
+        )
+        if bello_result is not None:
+            lc_mean_bello, _lc_std_bello, ts_bello = bello_result[:3]
+            benchmark_steps = np.asarray(ts_bello, dtype=np.int32)
+            benchmark_returns_raw = np.asarray(lc_mean_bello, dtype=np.float32)
             for pc in plot_configs:
                 smoothed = cast(np.ndarray, _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"])))
                 if optimum_return is not None:
@@ -875,7 +914,7 @@ def _report_checkpoint_loads(
             else:
                 resolved_count += 1
                 print(
-                    f"  [{tag}] resize from {os.path.relpath(source.path)} "
+                    f"  [{tag}] down-convert from {os.path.relpath(source.path)} "
                     f"{list(source.source_hidden or [])} -> {list(source.target_hidden or [])}"
                 )
     print()
