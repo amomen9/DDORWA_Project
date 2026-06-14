@@ -79,6 +79,12 @@ EXCLUDED_GLOBAL_CONFIG_KEYS = frozenset({
 
 EXCLUDED_ALGO_CONFIG_KEYS = frozenset({
     "legend_parameters",
+    # The repetition count never gates result reuse: a workbook is matched on the
+    # instance + standards + hyperparameters regardless of how many repetitions it
+    # holds. Callers load every repetition stored on disk and top up any shortfall
+    # against their target by training only the difference (see
+    # Library_bello_baseline.run_bello_baseline).
+    "n_repetitions",
 })
 
 # Project-config sheet rows describing the instance-defining matrices. The full
@@ -366,6 +372,10 @@ def _verify_project_config(
             )
 
     for key in sorted(set(running_global) | set(disk_global or {})):
+        # Skip excluded keys on the disk side too: a stale key written by an older
+        # run (before it was excluded) must not resurface as a phantom mismatch.
+        if key in EXCLUDED_GLOBAL_CONFIG_KEYS:
+            continue
         disk_val = (disk_global or {}).get(key)
         run_val = running_global.get(key)
         if key == "n_timesteps":
@@ -382,6 +392,8 @@ def _verify_project_config(
             mismatches[f"global:{key}"] = (disk_val, run_val)
 
     for key in sorted(set(running_algo) | set(disk_algo or {})):
+        if key in EXCLUDED_ALGO_CONFIG_KEYS:
+            continue
         disk_val = (disk_algo or {}).get(key)
         run_val = running_algo.get(key)
         if disk_val != run_val:

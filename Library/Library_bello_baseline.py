@@ -65,6 +65,13 @@ BELLO_IMMUTABLE_HP = {
 
 _BELLO_ALGO = "BELLO"
 
+# Fixed benchmark repetition count. The Bello baseline (the benchmark curve) is
+# always produced from this many repetitions, independent of the project-wide
+# ``global_config['n_repetitions']`` that drives the RL algorithms. Disk matching
+# never keys on the repetition count: every repetition stored in BELLO.xlsx is
+# loaded, and only the shortfall ``target - disk`` is trained to top it up.
+BELLO_N_REPETITIONS = 5
+
 
 def _bello_repo_dir() -> str:
     """Absolute path to the TSP-DRL_Bello submodule (sibling of ``Library/``)."""
@@ -112,11 +119,15 @@ def _build_bello_cfg(bello_config, n_cities: int):
     return bello_config.Config(**kwargs)
 
 
-def _bello_hyperparams_for_disk(*, n_repetitions, n_timesteps, eval_interval, max_episode_length):
-    """The hyperparameter columns recorded in BELLO.xlsx and used for matching.
-    Combines the main-repo standards with Bello's immutable hyperparameters."""
+def _bello_hyperparams_for_disk(*, n_timesteps, eval_interval, max_episode_length):
+    """The hyperparameter columns used to *match* an existing BELLO.xlsx.
+    Combines the main-repo standards with Bello's immutable hyperparameters.
+
+    The repetition count is deliberately absent: matching never keys on how many
+    repetitions are stored. The actual stored count is written separately as an
+    ``n_repetitions`` column at save time (informational, and used only to build
+    the ``rep_*`` columns)."""
     hp = {
-        "n_repetitions": int(n_repetitions),
         "n_timesteps": int(n_timesteps),
         "eval_interval": int(eval_interval),
         "max_episode_length": int(max_episode_length),
@@ -240,7 +251,7 @@ def run_bello_baseline(
     *,
     env,
     global_config,
-    n_repetitions,
+    n_repetitions=None,
     n_timesteps,
     eval_interval,
     max_episode_length,
@@ -252,7 +263,14 @@ def run_bello_baseline(
     match_training_matrices=True,
     optimum_return=None,
 ):
-    """Load-or-train the Bello baseline on the env's fixed instance.
+    """Load-or-train the Bello benchmark on the env's fixed instance.
+
+    The benchmark always targets :data:`BELLO_N_REPETITIONS` repetitions,
+    independent of the project-wide ``n_repetitions`` (accepted but ignored, since
+    the orchestrator passes it for every algorithm). Disk reuse never keys on the
+    repetition count: every repetition already in BELLO.xlsx is loaded, and only
+    the shortfall ``target - on_disk`` is trained and appended. A workbook that
+    already holds at least the target is reused without any training.
 
     Returns ``(lc_mean, lc_std, timesteps, raw_returns)`` (the benchmark curve)
     or ``None`` if the baseline could not be produced.
@@ -260,12 +278,16 @@ def run_bello_baseline(
     from .Helper_excel import _load_results_from_excel, save_algorithm_workbook
     from .Library_env_elements import env_matrices_text_and_hash
 
+    del n_repetitions  # benchmark rep count is fixed; see BELLO_N_REPETITIONS
+
     duration_matrix = np.asarray(getattr(env, "duration_matrix"), dtype=float)
     n_cities = int(duration_matrix.shape[0])
     timesteps_grid = _grid_timesteps(n_timesteps, eval_interval)
+    grid_len = int(len(timesteps_grid))
+    target_reps = int(BELLO_N_REPETITIONS)
 
-    bello_hp = _bello_hyperparams_for_disk(
-        n_repetitions=n_repetitions,
+    # Matching hyperparameters deliberately omit the repetition count.
+    match_hp = _bello_hyperparams_for_disk(
         n_timesteps=n_timesteps,
         eval_interval=eval_interval,
         max_episode_length=max_episode_length,
@@ -273,36 +295,72 @@ def run_bello_baseline(
     base_filename = _BELLO_ALGO
     excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
 
-    # ── Always try disk first (use_existing_disk_data is forced True for Bello) ──
+    # ── Load whatever repetitions already exist on disk ─────────────────────────
+    # ``use_existing_disk_data`` is forced True for Bello: a matching workbook is
+    # always consulted regardless of the global flag.
+    disk_raw = None  # (D, grid_len) per-repetition curves recovered from disk
     if os.path.isfile(excel_path):
         try:
-            results, mismatches = _load_results_from_excel(
-                excel_path, bello_hp, global_config=global_config, formatted_sheets=formatted_sheets
+            results, _mismatches = _load_results_from_excel(
+                excel_path, match_hp, global_config=global_config, formatted_sheets=formatted_sheets
             )
         except Exception as exc:
             print(f"[BELLO] Existing workbook unreadable; retraining. Reason: {exc}")
             results = []
         if results:
             entry = results[0]
-            print(f"[BELLO] Loaded baseline curve from {excel_path} (instance/standards match).")
             raw = entry.get("raw_returns")
-            lc = np.asarray(entry["learning_curve"], dtype=np.float32)
-            lc_std = np.asarray(entry["learning_curve_std"], dtype=np.float32)
-            ts = np.asarray(entry["timesteps"], dtype=np.int32)
-            if raw is not None:
-                return lc, lc_std, ts, np.asarray(raw, dtype=np.float32)
-            return lc, lc_std, ts, None
-        print("[BELLO] No matching baseline on disk (different instance/standards). Training Bello.")
+            raw_arr = np.asarray(raw, dtype=np.float32) if raw is not None else None
+            if raw_arr is not None and raw_arr.ndim == 2 and raw_arr.shape[1] == grid_len:
+                disk_raw = raw_arr
+            elif raw_arr is None:
+                # Legacy workbook without per-rep columns: can't top up, so reuse
+                # its mean curve as-is (the historical behaviour).
+                lc = np.asarray(entry["learning_curve"], dtype=np.float32)
+                lc_std = np.asarray(entry["learning_curve_std"], dtype=np.float32)
+                ts = np.asarray(entry["timesteps"], dtype=np.int32)
+                print(f"[BELLO] Loaded baseline curve from {excel_path} (no per-rep data; reused as-is).")
+                return lc, lc_std, ts, None
+            else:
+                print(
+                    "[BELLO] Disk per-rep grid differs from the current standards; "
+                    "retraining from scratch."
+                )
+        else:
+            print("[BELLO] No matching baseline on disk (different instance/standards). Training Bello.")
     else:
         print("[BELLO] No saved baseline workbook found. Training Bello.")
 
-    # ── Train ────────────────────────────────────────────────────────────────
+    disk_reps = 0 if disk_raw is None else int(disk_raw.shape[0])
+    n_to_train = max(0, target_reps - disk_reps)
+
+    # ── Disk already has at least the target: load all of them, train nothing ───
+    if n_to_train == 0 and disk_reps > 0:
+        raw_returns = disk_raw
+        lc_mean = raw_returns.mean(axis=0).astype(np.float32)
+        lc_std = (
+            raw_returns.std(axis=0, ddof=1).astype(np.float32)
+            if raw_returns.shape[0] > 1 else np.zeros_like(lc_mean)
+        )
+        print(
+            f"[BELLO] Loaded all {disk_reps} repetition(s) from {excel_path} "
+            f"(>= target {target_reps}); no training needed."
+        )
+        return lc_mean, lc_std, timesteps_grid, raw_returns
+
+    if disk_reps > 0:
+        print(
+            f"[BELLO] Found {disk_reps} repetition(s) on disk; topping up to the "
+            f"target of {target_reps} by training {n_to_train} more."
+        )
+
+    # ── Train the missing repetitions ──────────────────────────────────────────
     bello_config, bello_actor, bello_critic, bello_env = _import_bello()
     cfg = _build_bello_cfg(bello_config, n_cities)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(
         f"[BELLO] Training Pointer Network baseline on the {n_cities}-city instance "
-        f"({n_repetitions} rep(s), {int(cfg.steps)} grad steps/rep, batch {int(cfg.batch)}, device {device})."
+        f"({n_to_train} new rep(s), {int(cfg.steps)} grad steps/rep, batch {int(cfg.batch)}, device {device})."
     )
 
     instance_text, instance_hash = (None, None)
@@ -318,10 +376,11 @@ def run_bello_baseline(
         **{k: BELLO_IMMUTABLE_HP[k] for k in ("lr", "embed", "hidden", "clip_logits", "decode_type")},
     }
 
-    rep_curves = []
+    new_curves = []
     overall_best_cost = float("inf")
     overall_best_tour = None
-    for rep in range(int(n_repetitions)):
+    for i in range(n_to_train):
+        rep_index = disk_reps + i  # continue numbering after the on-disk repetitions
         curve, best_tour, best_cost, actor = _train_one_rep(
             bello_actor=bello_actor,
             bello_critic=bello_critic,
@@ -330,24 +389,28 @@ def run_bello_baseline(
             duration_matrix=duration_matrix,
             timesteps_grid=timesteps_grid,
             n_timesteps=n_timesteps,
-            seed=int(base_seed) + rep,
+            seed=int(base_seed) + rep_index,
             device=device,
-            rep_index=rep,
-            n_repetitions=int(n_repetitions),
+            rep_index=rep_index,
+            n_repetitions=target_reps,
         )
-        rep_curves.append(curve)
+        new_curves.append(curve)
         if best_tour is not None and best_cost < overall_best_cost:
             overall_best_cost = best_cost
             overall_best_tour = best_tour
         try:
             _save_bello_checkpoint(
-                actor=actor, cfg=cfg, n_cities=n_cities, rep_index=rep,
+                actor=actor, cfg=cfg, n_cities=n_cities, rep_index=rep_index,
                 metadata_base=metadata_base, instance_hash=instance_hash, instance_text=instance_text,
             )
         except Exception as exc:
-            print(f"[BELLO] Could not save rep {rep} checkpoint: {exc}")
+            print(f"[BELLO] Could not save rep {rep_index} checkpoint: {exc}")
 
-    raw_returns = np.asarray(rep_curves, dtype=np.float32)             # (N, P)
+    new_raw = np.asarray(new_curves, dtype=np.float32)                # (n_to_train, grid_len)
+    if disk_raw is not None:
+        raw_returns = np.concatenate([disk_raw, new_raw], axis=0)     # (target, grid_len)
+    else:
+        raw_returns = new_raw
     lc_mean = raw_returns.mean(axis=0).astype(np.float32)
     lc_std = (
         raw_returns.std(axis=0, ddof=1).astype(np.float32)
@@ -356,21 +419,35 @@ def run_bello_baseline(
     )
     result_tuple = (lc_mean, lc_std, timesteps_grid, raw_returns)
 
-    # ── Save to disk with the same rules as the other algorithms ──────────────
+    # ── Save the combined (disk + new) repetitions to disk ────────────────────
+    # The disk repetitions were folded into ``raw_returns`` above, so the freshly
+    # written workbook is a strict superset. Remove the old single-setting file
+    # first so the rep count update replaces it instead of appending a duplicate
+    # setting (which would then be ambiguous to match on the next run).
+    if os.path.isfile(excel_path):
+        try:
+            os.remove(excel_path)
+        except OSError as exc:
+            print(f"[BELLO] Could not remove stale workbook before re-saving: {exc}")
+    save_hp = dict(match_hp)
+    save_hp["n_repetitions"] = int(raw_returns.shape[0])
     bello_job = {
         "curve_label": "Bello baseline",
         "method": "bello",
-        "hyperparams": bello_hp,
+        "hyperparams": save_hp,
     }
     try:
         save_algorithm_workbook(
             data_sheets_dir, base_filename, _BELLO_ALGO, [bello_job], [result_tuple],
-            global_config=global_config, algo_config=bello_hp, format_sheets=format_sheets,
+            global_config=global_config, algo_config=save_hp, format_sheets=format_sheets,
         )
     except Exception as exc:
         print(f"[BELLO] Failed to save baseline workbook: {exc}")
 
     # ── Post-training plot on reconstructed coordinates ───────────────────────
+    # ``overall_best_tour`` covers the newly trained repetitions only (the disk
+    # repetitions store curves, not tours), so the plot is drawn only when we
+    # actually trained at least one repetition.
     if overall_best_tour is not None:
         try:
             from .Library_bello_plot import plot_route_on_reconstructed_coords
