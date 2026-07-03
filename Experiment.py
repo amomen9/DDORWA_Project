@@ -51,6 +51,7 @@ class IncludedAlgorithms(TypedDict, total=False):
     A2C: bool
     PPO: bool
     SAC: bool
+    TSP_TEST: bool
 
 
 class A2CConfig(TypedDict, total=False):
@@ -96,6 +97,26 @@ class SACConfig(TypedDict, total=False):
     legend_parameters: Dict[str, list]
 
 
+class TSPTestConfig(TypedDict, total=False):
+    n_repetitions: int
+    steps: int
+    batch: int
+    pomo_size: Optional[int]
+    embed: int
+    n_heads: int
+    n_layers: int
+    ff_hidden: int
+    clip_logits: float
+    softmax_T: float
+    lr: float
+    weight_decay: float
+    grad_norm_clip: float
+    is_lr_decay: bool
+    lr_decay: float
+    lr_decay_step: int
+    curve_label: str
+
+
 class GlobalConfig(TypedDict, total=False):
     MIN_UNUSED_CPU_CORES: int
     n_repetitions: int
@@ -131,6 +152,7 @@ _SECTION_SCHEMAS: Dict[str, Any] = {
     "a2c_config": A2CConfig,
     "ppo_config": PPOConfig,
     "sac_config": SACConfig,
+    "tsp_test_config": TSPTestConfig,
     "included_algorithms": IncludedAlgorithms,
 }
 
@@ -140,6 +162,7 @@ _CLI_SECTION_ALIASES: Dict[str, str] = {
     "a2c": "a2c_config",
     "ppo": "ppo_config",
     "sac": "sac_config",
+    "tsp_test": "tsp_test_config",
     "included": "included_algorithms",
 }
 
@@ -232,7 +255,7 @@ def Test_TSP(input=None, *, overrides=None):
     #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
     #   sample_data_dimension -> matrix size to load; mandatory when input is None.
     sample_data_id = None
-    sample_data_dimension = 12
+    sample_data_dimension = 24
 
     # Resolve the matrices: a provided ``input`` overrides the on-disk trio.
     if input is None:
@@ -283,8 +306,8 @@ def Test_TSP(input=None, *, overrides=None):
     worst_cost = None if result is None else result["worst"]["cost"]
 
     global_config: GlobalConfig = {
-        "MIN_UNUSED_CPU_CORES": 5,
-        "n_repetitions": 10,
+        "MIN_UNUSED_CPU_CORES": 3,
+        "n_repetitions": 6,
         "k_order_aggregation_methods": {                    # methods to aggregate the k-order equivalency results into a single value for plotting and comparison, with their parameters (e.g., k value for k-order methods)
             "enabled": [True],      # ✓/✗
             "inclusion_or_exclusion_mode": ["inclusion"],   # "inclusion" or "exclusion" mode for k-order aggregation which controls whether we consider the top-k best tours (inclusion) or the tours ranked from k to the end (exclusion) when aggregating the equivalency results. Default: "inclusion".
@@ -293,7 +316,7 @@ def Test_TSP(input=None, *, overrides=None):
             "k_order_max": ([True], [1]),
             "k_order_min": ([False], [1]),
             "k_order_median": ([False], [3]),
-            "k_order_cluster": ([True], [([3], "max")]),
+            "k_order_cluster": ([True], [([2], "max")]),
             "legend_parameters": {
                 "enabled": [r"k-agg: ", True],
                 "inclusion_or_exclusion_mode": [r"mode: ", True],
@@ -307,7 +330,7 @@ def Test_TSP(input=None, *, overrides=None):
         },
         "benchmark_curve": 1,
         "benchmark_name": "Baseline",
-        "baseline_model": "Bello",      # Bello | A2C | PPO | SAC | None (or None) to disable; if set, the model is evaluated on the TSP matrices and its performance is included in the equivalency table and the learning curves plot for comparison with the DP optimal solution and the RL training curves.
+        "baseline_model": "Bello",      # Bello | TSP_TEST | A2C | PPO | SAC | None (or None) to disable; if set, the model is evaluated on the TSP matrices and its performance is included in the equivalency table and the learning curves plot for comparison with the DP optimal solution and the RL training curves. Bello and TSP_TEST are dedicated-runner baselines (their mean curve becomes the benchmark curve); TSP_TEST normally runs as a regular experiment via included_algorithms instead.
         "plot_smoothing_window": [1, 101, 201, 251, 351],
         "curve_confidence_interval": 0.95,
         "curve_shaded_area_opacity": 0.05,
@@ -349,9 +372,10 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
     included_algorithms: IncludedAlgorithms = {
-        "A2C": True,
+        "A2C": False,
         "PPO": True,
         "SAC": False,
+        "TSP_TEST": True,   # TSP-DRL-Test submodule: POMO-trained Attention Model (Kool 2019 + Kwon 2020), the policy-based contender to the Bello baseline. Configured via tsp_test_config below; run by a dedicated runner (Library_tsp_test_experiment) on the same fixed instance, its curve is drawn next to A2C/PPO/SAC and the Bello benchmark.
     }
 
     a2c_config: A2CConfig = {
@@ -434,6 +458,37 @@ def Test_TSP(input=None, *, overrides=None):
     }
 
 
+    # TSP-DRL-Test (submodule): the Attention Model (Kool et al. 2019) trained
+    # with POMO shared-baseline REINFORCE (Kwon et al. 2020) - the strongest
+    # policy-based recipe for the TSP and the direct contender to the Bello
+    # Pointer-Network baseline. It learns the same fixed duration-matrix
+    # instance through the same data interface as Bello (outgoing-row concat
+    # incoming-column node features, directed matrix tour cost), so the two
+    # compete on equal information. These are the method's global config
+    # params - the single source of truth, passed to the dedicated runner in
+    # Library_tsp_test_experiment.py (scalars, not sweep lists: one setting,
+    # like the Bello benchmark). Override on the CLI via --set tsp_test.KEY=VALUE.
+    tsp_test_config: TSPTestConfig = {
+        "n_repetitions": 5,                     # repetitions for this method's mean curve; decoupled from the global n_repetitions (like the Bello benchmark, and matching its 5 reps so the comparison is like-for-like). Disk reuse tops up only the shortfall.
+        "steps": 2000,                          # gradient updates per repetition (Bello uses 15000: POMO needs a fraction of the budget to dominate the curve)
+        "batch": 64,                            # instance copies per update; trajectories per update = batch * pomo_size (64*12 = 768 vs Bello's 512, but with no critic and no LSTM recurrence each one is much cheaper)
+        "pomo_size": None,                      # POMO rollouts per instance copy, each forced to start from a different city; None -> n_cities (full multistart). The rollout-group mean is the REINFORCE baseline - no critic network at all.
+        "embed": 128,                           # embedding / model dimension (same capacity class as Bello's 128)
+        "n_heads": 8,                           # attention heads (must divide embed)
+        "n_layers": 3,                          # encoder self-attention layers (POMO paper uses 6 for TSP100; 3 is ample for small instances and faster)
+        "ff_hidden": 512,                       # encoder feed-forward hidden size
+        "clip_logits": 10.0,                    # C: pointer logits clipped to [-C, C] via C*tanh(.) - Bello's exploration trick, retained by Kool/POMO
+        "softmax_T": 1.0,                       # pointer softmax temperature
+        "lr": 3e-4,                             # Adam learning rate (canonical POMO is 1e-4 for TSP100 from scratch; 3e-4 converges faster on small fixed instances and stays stable thanks to the shared-baseline advantage)
+        "weight_decay": 1e-6,                   # Adam weight decay (canonical POMO value)
+        "grad_norm_clip": 1.0,                  # L2 gradient-norm clip; 0 disables
+        "is_lr_decay": False,                   # POMO trains at constant lr; enable + tune the two knobs below for very long runs
+        "lr_decay": 0.96,
+        "lr_decay_step": 500,
+        "curve_label": "TSP-Test (POMO-AM)",    # legend label for this method's curve (cosmetic; never participates in disk matching)
+    }
+
+
     # ── Configuration overrides ──────────────────────────────────────────────
     # One registry of the editable sections, shared by the validation pass, the
     # programmatic ``overrides`` and the command-line overrides below.
@@ -442,6 +497,7 @@ def Test_TSP(input=None, *, overrides=None):
         "a2c_config": a2c_config,
         "ppo_config": ppo_config,
         "sac_config": sac_config,
+        "tsp_test_config": tsp_test_config,
         "included_algorithms": included_algorithms,
     }
 
@@ -500,7 +556,8 @@ def Test_TSP(input=None, *, overrides=None):
     grp_g.add_argument("--use-existing-disk-data", type=_str2bool, nargs="?", const=True,
                        dest="global__use_existing_disk_data")
 
-    cli.add_argument("--algos", nargs="+", choices=["A2C", "PPO", "SAC"], dest="included_algos",
+    cli.add_argument("--algos", nargs="+", choices=["A2C", "PPO", "SAC", "TSP_TEST"],
+                     dest="included_algos",
                      help="enable exactly these algorithms (the rest are disabled)")
 
     # Common per-algorithm sweep knobs (one group each).
@@ -546,7 +603,8 @@ def Test_TSP(input=None, *, overrides=None):
 
     if cli_args.included_algos is not None:
         cli_overrides.setdefault("included_algorithms", {}).update(
-            {name: (name in cli_args.included_algos) for name in ("A2C", "PPO", "SAC")}
+            {name: (name in cli_args.included_algos)
+             for name in ("A2C", "PPO", "SAC", "TSP_TEST")}
         )
 
     for _section, _values in cli_overrides.items():
@@ -577,10 +635,10 @@ def Test_TSP(input=None, *, overrides=None):
         else:
             raise ValueError(
                 f"Unknown baseline_model '{_baseline_model}'. "
-                "Use one of: A2C, SAC, PPO, Bello, NONE (or None)."
+                "Use one of: A2C, SAC, PPO, TSP_TEST, Bello, NONE (or None)."
             )
 
-    algo_order = ["A2C", "SAC", "PPO"]
+    algo_order = ["A2C", "SAC", "PPO", "TSP_TEST"]
     experiments = [name for name in algo_order if included_algorithms.get(name, False)]
 
     stochastic_duration_matrix_mean = run_selected_experiments(
@@ -589,15 +647,19 @@ def Test_TSP(input=None, *, overrides=None):
         a2c_config=a2c_config,
         sac_config=sac_config,
         ppo_config=ppo_config,
+        tsp_test_config=tsp_test_config,
     )
-    print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean - dp_env.expected_stochastic_duration_matrix, "\n\n")
+    # None when no A2C/SAC/PPO experiment ran (e.g. --algos TSP_TEST only).
+    if stochastic_duration_matrix_mean is not None:
+        print("expectation is a zero matrix:\n", stochastic_duration_matrix_mean - dp_env.expected_stochastic_duration_matrix, "\n\n")
 
     _baseline_for_eval = global_config.get("baseline_model")
     _baseline_upper_for_eval = str(_baseline_for_eval).upper() if _baseline_for_eval else None
     # The equivalency-table append below evaluates a saved Policy_NN actor; the
-    # Bello baseline uses a Pointer Network (its own curve + reconstructed-route
-    # plot are produced inside run_selected_experiments), so skip it here.
-    if result is not None and _baseline_upper_for_eval and _baseline_upper_for_eval not in {"NONE", "BELLO"}:
+    # Bello baseline uses a Pointer Network and TSP_TEST an Attention Model
+    # (their own curves + reconstructed-route plots are produced inside
+    # run_selected_experiments), so skip them here.
+    if result is not None and _baseline_upper_for_eval and _baseline_upper_for_eval not in {"NONE", "BELLO", "TSP_TEST"}:
         algo_cfg_lookup = {
             "A2C": a2c_config,
             "SAC": sac_config,

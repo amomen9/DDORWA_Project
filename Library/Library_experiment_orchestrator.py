@@ -43,19 +43,20 @@ def _open_in_file_explorer(path: str) -> None:
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
-    experiments,    # list of algorithm names to run, e.g. ["A2C", "SAC", "PPO"]. Case-insensitive. Must be one of these three.
+    experiments,    # list of algorithm names to run, e.g. ["A2C", "SAC", "PPO", "TSP_TEST"]. Case-insensitive.
     *,
     global_config=None,
     a2c_config=None,
     sac_config=None,
     ppo_config=None,
+    tsp_test_config=None,
 ):
     """Orchestrate training, data loading, and plotting for all selected experiments.
 
     Parameters
     ----------
     experiments : list[str]
-        Algorithm names to run. Supported: "A2C", "SAC", "PPO".
+        Algorithm names to run. Supported: "A2C", "SAC", "PPO", "TSP_TEST".
     global_config : dict
         Global/shared parameters (benchmark, plotting, environment, seed).
     a2c_config : dict or None
@@ -64,6 +65,12 @@ def run_selected_experiments(
         SAC-specific hyperparameters. Required when "SAC" in experiments.
     ppo_config : dict or None
         PPO-specific hyperparameters. Required when "PPO" in experiments.
+    tsp_test_config : dict or None
+        TSP-DRL-Test (POMO Attention Model) hyperparameters, defined in
+        Experiment.py. Required when "TSP_TEST" in experiments. TSP_TEST is
+        trained on the fixed instance by a dedicated runner
+        (Library_tsp_test_experiment), not the A2C/SAC/PPO per-repetition
+        parallel path.
     """
     # ── Unpack global config ──
     gc = global_config or {}
@@ -233,6 +240,13 @@ def run_selected_experiments(
                 max_episode_length=max_episode_length,
                 base_seed=base_seed,
             )
+        elif algo_upper == "TSP_TEST":
+            # TSP-DRL-Test (POMO Attention Model): trained on the fixed
+            # instance by a dedicated runner below - it must not enter the
+            # A2C/SAC/PPO job-building / parallel-run path.
+            if tsp_test_config is None:
+                raise ValueError("tsp_test_config dict is required when TSP_TEST is included.")
+            continue
         else:
             raise ValueError(f"Unknown algorithm: {algo}")
         algo_jobs[algo_upper] = jobs
@@ -497,6 +511,42 @@ def run_selected_experiments(
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
+    # ── TSP-DRL-Test (POMO Attention Model) experiment ────────────────────────
+    # Trained on the same fixed instance by its dedicated runner, with the
+    # hyperparameters defined in Experiment.py's tsp_test_config. Its curve is
+    # drawn as a regular experiment curve next to A2C/SAC/PPO - unless it was
+    # selected as the baseline_model, in which case it becomes the benchmark
+    # curve instead (mirroring the Bello handling above).
+    tsp_test_result = None
+    tsp_test_label = None
+    if any(str(e).upper() == "TSP_TEST" for e in experiments):
+        from .Library_tsp_test_experiment import run_tsp_test_experiment
+
+        tsp_test_result, tsp_test_label = run_tsp_test_experiment(
+            env=env,
+            global_config=gc,
+            algo_config=tsp_test_config,
+            n_timesteps=n_timesteps,
+            eval_interval=eval_interval,
+            max_episode_length=max_episode_length,
+            base_seed=base_seed,
+            data_sheets_dir=data_sheets_dir,
+            plots_dir="plots",
+            format_sheets=format_sheets,
+            formatted_sheets=formatted_sheets,
+            match_training_matrices=match_training_matrices,
+        )
+        if tsp_test_result is not None and baseline_algo_upper == "TSP_TEST":
+            lc_mean_tt, _lc_std_tt, ts_tt = tsp_test_result[:3]
+            benchmark_steps = np.asarray(ts_tt, dtype=np.int32)
+            benchmark_returns_raw = np.asarray(lc_mean_tt, dtype=np.float32)
+            for pc in plot_configs:
+                smoothed = cast(np.ndarray, _apply_optional_smoothing(benchmark_returns_raw, int(pc["window"])))
+                if optimum_return is not None:
+                    smoothed = cast(np.ndarray, np.minimum(smoothed, float(optimum_return)))
+                pc["benchmark_steps"] = benchmark_steps
+                pc["benchmark_returns"] = smoothed
+
     current_basenames = set(f"{fn}.xlsx" for fn in algo_filenames.values())
 
     extra_curves = []
@@ -529,9 +579,14 @@ def run_selected_experiments(
         base_label,
         n_for_ci_fallback,
         curve_ls="solid",
+        n_reps_for_agg=None,
     ):
+        # n_reps_for_agg lets curves whose repetition count differs from the
+        # project-wide n_repetitions (e.g. TSP_TEST) still get their k-order
+        # aggregation expansion; None keeps the historical behaviour.
         configs = _expand_k_order_configs(
-            k_order_aggregation_methods, raw_returns, timesteps, n_repetitions
+            k_order_aggregation_methods, raw_returns, timesteps,
+            n_repetitions if n_reps_for_agg is None else int(n_reps_for_agg),
         )
         raw_arr = np.asarray(raw_returns, dtype=np.float32) if raw_returns is not None else None
         for suffix, rep_idx in configs:
@@ -601,6 +656,23 @@ def run_selected_experiments(
             base_label=curve_info["curve_label"],
             n_for_ci_fallback=int(curve_info["n_repetitions"]) if "n_repetitions" in curve_info else None,
             curve_ls="solid",
+        )
+
+    # TSP-DRL-Test curve (regular experiment curve; skipped when it was
+    # promoted to the benchmark via baseline_model == "TSP_TEST" above).
+    if tsp_test_result is not None and baseline_algo_upper != "TSP_TEST":
+        lc_tt, lc_std_tt, ts_tt = tsp_test_result[:3]
+        raw_tt = tsp_test_result[3] if len(tsp_test_result) >= 4 else None
+        n_reps_tt = int(raw_tt.shape[0]) if raw_tt is not None else None
+        _emit_curves_for_setting(
+            lc_mean_fallback=lc_tt,
+            lc_std_fallback=lc_std_tt,
+            raw_returns=raw_tt,
+            timesteps=ts_tt,
+            base_label=tsp_test_label or "TSP-Test (POMO-AM)",
+            n_for_ci_fallback=n_reps_tt,
+            curve_ls="solid",
+            n_reps_for_agg=n_reps_tt,
         )
 
     for pc in plot_configs:
