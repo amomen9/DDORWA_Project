@@ -29,6 +29,7 @@ Benchmark loader              - _load_benchmark_curve.
 import os
 import ast
 import glob
+import json
 import random
 from copy import copy
 from datetime import datetime
@@ -1338,4 +1339,193 @@ def load_sample_matrices(dimension, file_id=None, directory: str = SAMPLE_DATA_D
             f"[sample data] Loaded {prefix} (dimension {dimension}, id {file_id}) "
             f"from '{filepath}'."
         )
+    # Trio provenance used to locate/create the cached DP-solution workbook.
+    matrices["file_id"] = file_id
+    matrices["timestamp"] = info["timestamp"]
     return matrices
+
+
+# ── Cached DP solutions (per-trio, per-dimension) ─────────────────────────────
+# A trio's classic DP solutions (best / worst / expected tours and costs) are
+# cached in a sibling workbook named
+#   ``duration_matrix_DP-Solution_<timestamp>__<file id>.xlsx``
+# holding one sheet per solved dimension, named ``<dimension>-solution``. Each
+# sheet stores the attachment format (Best/Worst value+route(s)) plus the
+# project's Expected value+route(s). Routes are encoded as a JSON array of
+# ``{"city_order": [...], "route_pairs": [[a, b], ...]}`` objects, 1-indexed and
+# starting from the depot. Once written, later runs on the same trio+dimension
+# read the solution back instead of recomputing the (2**n) DP.
+
+DP_SOLUTION_PREFIX = "duration_matrix_DP-Solution"
+DP_SOLUTION_SHEET_SUFFIX = "-solution"
+
+
+def _dp_solution_sheet_name(dimension) -> str:
+    """Return the solution sheet name for a matrix dimension (e.g. "24-solution")."""
+    return f"{dimension}{DP_SOLUTION_SHEET_SUFFIX}"
+
+
+def _dp_solution_new_path(file_id, timestamp, directory: str = SAMPLE_DATA_DIR) -> str:
+    """Build the path for a freshly created DP-solution workbook."""
+    fid = f"{int(file_id):03d}"
+    return os.path.join(directory, f"{DP_SOLUTION_PREFIX}_{timestamp}__{fid}.xlsx")
+
+
+def _find_dp_solution_file(file_id, directory: str = SAMPLE_DATA_DIR, timestamp=None):
+    """Return the DP-solution workbook path for a trio id, or None if absent.
+
+    When ``timestamp`` is given and the exactly-named sibling exists it is
+    preferred; otherwise the most recent matching workbook (by filename) is used.
+    """
+    if file_id is None or not os.path.isdir(directory):
+        return None
+    fid = f"{int(file_id):03d}"
+    if timestamp is not None:
+        exact = _dp_solution_new_path(fid, timestamp, directory)
+        if os.path.isfile(exact):
+            return exact
+    pattern = os.path.join(directory, f"{DP_SOLUTION_PREFIX}_*__{fid}.xlsx")
+    matches = sorted(glob.glob(pattern))
+    return matches[-1] if matches else None
+
+
+def _tours_to_route_json(tours) -> str:
+    """Encode 0-indexed tours as a JSON array of {city_order, route_pairs} objects.
+
+    ``city_order`` and ``route_pairs`` are 1-indexed (display form), so a tour
+    ``[0, 2, 1, 3, 0]`` becomes ``{"city_order": [1, 3, 2, 4, 1],
+    "route_pairs": [[1, 3], [3, 2], [2, 4], [4, 1]]}``.
+    """
+    routes = []
+    for tour in tours:
+        order = [int(city) + 1 for city in tour]
+        pairs = [[order[i], order[i + 1]] for i in range(len(order) - 1)]
+        routes.append({"city_order": order, "route_pairs": pairs})
+    return json.dumps(routes)
+
+
+def _route_json_to_tours(text) -> list[list[int]]:
+    """Decode the route JSON back to 0-indexed tours (list of city lists)."""
+    if text is None or str(text).strip() == "":
+        return []
+    data = json.loads(text)
+    tours: list[list[int]] = []
+    for entry in data:
+        order = entry["city_order"] if isinstance(entry, dict) else entry
+        tours.append([int(city) - 1 for city in order])
+    return tours
+
+
+def _sort_dp_solution_sheets(workbook) -> None:
+    """Order the solution sheets by ascending dimension (mirrors the trio)."""
+    def _key(worksheet):
+        name = worksheet.title
+        base = (
+            name[: -len(DP_SOLUTION_SHEET_SUFFIX)]
+            if name.endswith(DP_SOLUTION_SHEET_SUFFIX)
+            else name
+        )
+        try:
+            return (0, int(base))
+        except ValueError:
+            return (1, name)
+
+    workbook._sheets.sort(key=_key)
+
+
+def load_dp_solution(file_id, dimension, directory: str = SAMPLE_DATA_DIR):
+    """Return the cached DP solution for one trio + dimension, or None if absent.
+
+    The returned dict has keys ``best_cost``, ``best_tours``, ``worst_cost``,
+    ``worst_tours``, ``expected_cost``, ``expected_tours``. Tours are 0-indexed
+    lists. Returns None when no workbook / sheet exists or it cannot be parsed.
+    """
+    filepath = _find_dp_solution_file(file_id, directory)
+    if filepath is None:
+        return None
+    sheet_name = _dp_solution_sheet_name(dimension)
+    try:
+        workbook = load_workbook(filepath, read_only=True, data_only=True)
+    except Exception:
+        return None
+    try:
+        if sheet_name not in workbook.sheetnames:
+            return None
+        worksheet = workbook[sheet_name]
+        values: dict[str, Any] = {}
+        for row in worksheet.iter_rows(values_only=True):
+            if not row or row[0] is None:
+                continue
+            key = str(row[0]).strip()
+            values[key] = row[1] if len(row) > 1 else None
+    finally:
+        workbook.close()
+
+    def _num(value):
+        return float(value) if value is not None else None
+
+    try:
+        return {
+            "best_cost": _num(values.get("Best value")),
+            "best_tours": _route_json_to_tours(values.get("Best route(s)")),
+            "worst_cost": _num(values.get("Worst value")),
+            "worst_tours": _route_json_to_tours(values.get("Worst route(s)")),
+            "expected_cost": _num(values.get("Expected value")),
+            "expected_tours": _route_json_to_tours(values.get("Expected route(s)")),
+        }
+    except Exception:
+        return None
+
+
+def save_dp_solution(
+    file_id,
+    dimension,
+    solution: dict[str, Any],
+    *,
+    timestamp=None,
+    directory: str = SAMPLE_DATA_DIR,
+) -> str:
+    """Write (or overwrite) the cached DP solution sheet for one trio + dimension.
+
+    ``solution`` maps ``best_cost``/``best_tours``/``worst_cost``/``worst_tours``/
+    ``expected_cost``/``expected_tours`` (tours are 0-indexed lists). The workbook
+    is created on first use for the trio (named with ``timestamp`` when given,
+    otherwise the current time); subsequent dimensions add/replace their own
+    ``<dimension>-solution`` sheet in the same file.
+    """
+    os.makedirs(directory, exist_ok=True)
+    filepath = _find_dp_solution_file(file_id, directory, timestamp=timestamp)
+    if filepath is None:
+        effective_timestamp = timestamp or datetime.now().strftime("%Y%m%d-%H%M%S")
+        filepath = _dp_solution_new_path(file_id, effective_timestamp, directory)
+
+    if os.path.isfile(filepath):
+        workbook = load_workbook(filepath)
+    else:
+        workbook = Workbook()
+        default_sheet = workbook.active
+        if default_sheet is not None:
+            workbook.remove(default_sheet)
+
+    sheet_name = _dp_solution_sheet_name(dimension)
+    if sheet_name in workbook.sheetnames:
+        workbook.remove(workbook[sheet_name])
+    worksheet = workbook.create_sheet(title=sheet_name)
+
+    rows = [
+        ("Best value", solution["best_cost"]),
+        ("Best route(s)", _tours_to_route_json(solution["best_tours"])),
+        ("Worst value", solution["worst_cost"]),
+        ("Worst route(s)", _tours_to_route_json(solution["worst_tours"])),
+        ("Expected value", solution["expected_cost"]),
+        ("Expected route(s)", _tours_to_route_json(solution["expected_tours"])),
+    ]
+    for row_index, (label, value) in enumerate(rows, start=1):
+        worksheet.cell(row_index, 1, label)
+        worksheet.cell(row_index, 2, value)
+    worksheet.column_dimensions["A"].width = 16
+    worksheet.column_dimensions["B"].width = 80
+
+    _sort_dp_solution_sheets(workbook)
+    workbook.save(filepath)
+    return filepath

@@ -19,6 +19,7 @@ import numpy as np
 from DP_Agent import TSP_DP_Agent
 from Environment import TSPEnvironment
 from Library.Library_env_elements import format_tour, subsets_of_size
+from Library.Helper_excel import load_dp_solution, save_dp_solution
 
 _EPS = 1e-9
 
@@ -508,6 +509,141 @@ def _print_trial_summary(
         print(line)
 
 
+def _solve_dp_cases(env, method, max_optimal_tours, return_tables):
+    """Solve the best (deterministic), best-expected, and worst cases via Held-Karp.
+
+    Returns a dict of costs, tours, elapsed times, the two reference matrices,
+    and optional DP-table snapshots (only when ``return_tables``). Validation
+    asserts mirror the previous inline behavior. This helper prints nothing.
+    """
+    # One reusable Held-Karp buffer shared by all three solves (best / expected
+    # / worst). The trio runs sequentially, so a single compact (2**(n-1), n-1)
+    # float64 table is allocated once and refilled per instance instead of being
+    # reallocated three times; only the small (cost, tours) results are retained.
+    reuse_dp = None
+    if method == "bottom_up" and env.n_cities > 2:
+        _m = env.n_cities - 1
+        reuse_dp = np.empty((1 << _m, _m), dtype=float)
+
+    #--------------------- Best case on duration_matrix
+    det_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
+
+    start = time.perf_counter()
+    det_optimal_cost, det_optimal_tours = det_agent.solve(
+        method=method, max_optimal_tours=max_optimal_tours, reuse_dp=reuse_dp
+    )
+    det_elapsed = time.perf_counter() - start
+
+    det_matrix = env.duration_matrix
+    assert det_matrix is not None
+
+    env.destroy_state_table()
+    working_dp_table = None
+    best_dp_table_snapshot = None
+    expected_dp_table_snapshot = None
+    worst_dp_table_snapshot = None
+
+    if return_tables:
+        working_dp_table = _compute_held_karp_dp_table(det_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
+        best_dp_table_snapshot = np.array(working_dp_table, copy=True)
+
+    for t in det_optimal_tours:
+        assert env.validate_tour(t), f"Invalid tour: {t}"
+        recomputed = _tour_cost_value(det_matrix, t)
+        assert abs(recomputed - det_optimal_cost) < _EPS, (
+            f"Cost mismatch: tour_cost={recomputed}, expected={det_optimal_cost}"
+        )
+
+    #--------------------- Best case on expected_stochastic_duration_matrix
+    expected_agent = TSP_DP_Agent(env, scenario_choice="expected")
+
+    start = time.perf_counter()
+    expected_cost, expected_tours = expected_agent.solve(
+        method=method, max_optimal_tours=max_optimal_tours, reuse_dp=reuse_dp
+    )
+    expected_elapsed = time.perf_counter() - start
+
+    expected_matrix = env.expected_stochastic_duration_matrix
+    assert expected_matrix is not None
+
+    env.destroy_state_table()
+    if return_tables:
+        working_dp_table = _compute_held_karp_dp_table(expected_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
+        expected_dp_table_snapshot = np.array(working_dp_table, copy=True)
+
+    for t in expected_tours:
+        assert env.validate_tour(t), f"Invalid tour: {t}"
+        recomputed = _tour_cost_value(expected_matrix, t)
+        assert abs(recomputed - expected_cost) < _EPS, (
+            f"Cost mismatch: tour_cost={recomputed}, expected={expected_cost}"
+        )
+
+    #--------------------- Worst case on duration_matrix (maximize cost)
+    worst_matrix = env.duration_matrix
+    assert worst_matrix is not None
+
+    worst_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
+
+    start = time.perf_counter()
+    worst_cost, worst_tours = worst_agent.solve(
+        method=method,
+        max_optimal_tours=max_optimal_tours,
+        objective="max",
+        reuse_dp=reuse_dp,
+    )
+    worst_elapsed = time.perf_counter() - start
+
+    env.destroy_state_table()
+    if return_tables:
+        working_dp_table = _compute_held_karp_dp_table(worst_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
+        worst_dp_table_snapshot = np.array(working_dp_table, copy=True)
+
+    for t in worst_tours:
+        assert env.validate_tour(t), f"Invalid tour: {t}"
+        recomputed = _tour_cost_value(worst_matrix, t)
+        assert abs(recomputed - worst_cost) < _EPS, (
+            f"Cost mismatch: tour_cost={recomputed}, expected={worst_cost}"
+        )
+
+    return {
+        "det_optimal_cost": det_optimal_cost,
+        "det_optimal_tours": det_optimal_tours,
+        "det_elapsed": det_elapsed,
+        "best_dp_table_snapshot": best_dp_table_snapshot,
+        "expected_cost": expected_cost,
+        "expected_tours": expected_tours,
+        "expected_elapsed": expected_elapsed,
+        "expected_dp_table_snapshot": expected_dp_table_snapshot,
+        "worst_cost": worst_cost,
+        "worst_tours": worst_tours,
+        "worst_elapsed": worst_elapsed,
+        "worst_dp_table_snapshot": worst_dp_table_snapshot,
+        "det_matrix": det_matrix,
+        "expected_matrix": expected_matrix,
+    }
+
+
+def _validate_cached_solution(env, cached, det_matrix, expected_matrix, tol=1e-6):
+    """Return True iff every cached tour is valid for ``env`` and its recomputed
+    cost matches the cached cost. A False result means the cache is stale (e.g.
+    the trio was regenerated) and must be recomputed.
+    """
+    checks = [
+        (cached.get("best_tours"), cached.get("best_cost"), det_matrix),
+        (cached.get("worst_tours"), cached.get("worst_cost"), det_matrix),
+        (cached.get("expected_tours"), cached.get("expected_cost"), expected_matrix),
+    ]
+    for tours, cost, matrix in checks:
+        if not tours or cost is None:
+            return False
+        for tour in tours:
+            if not env.validate_tour(tour):
+                return False
+            if abs(_tour_cost_value(matrix, tour) - float(cost)) > tol:
+                return False
+    return True
+
+
 def run_single_DP_experiment(
     env,
     method="bottom_up",
@@ -517,6 +653,9 @@ def run_single_DP_experiment(
     return_tables=False,
     print_report=True,
     print_equivalency_table=True,
+    sample_data_id=None,
+    sample_data_timestamp=None,
+    sample_data_dimension=None,
 ):
     """|Immutable| Run DP on one best-case baseline, one best expected case, and one global worst-case instance.
 
@@ -526,18 +665,28 @@ def run_single_DP_experiment(
     plus an additional top-level key:
       - report: a string containing everything this function printed
                 (including prints from nested helper calls).
+
+    DP-solution caching
+    -------------------
+    When ``sample_data_id`` and ``sample_data_dimension`` are supplied (the
+    on-disk trio the environment was built from), the best / worst / expected
+    solutions are cached in a sibling ``duration_matrix_DP-Solution_*`` workbook.
+    On a later run for the same trio + dimension the cached tours are read back
+    and the (2**n) DP solve is skipped entirely. Caching is disabled when
+    ``return_tables`` is True (the DP tables must be materialized).
     """
     report_buffer = io.StringIO()
     result = None
 
-    with contextlib.redirect_stdout(report_buffer):
-        if env.initialize_dp_table is None:
-            print("Memory not enough to initialize DP table. DP experiment skipped.")
-            return None
-        elif env.initialize_dp_table is False:
-            print("DP table initialization skipped by configuration. DP experiment skipped.")
-            return None
+    # DP-solution caching is keyed on the on-disk trio (id + dimension). It is
+    # disabled when the DP tables must be materialized (return_tables).
+    cache_enabled = (
+        sample_data_id is not None
+        and sample_data_dimension is not None
+        and not return_tables
+    )
 
+    with contextlib.redirect_stdout(report_buffer):
         n_cities = env.n_cities
         label = getattr(env, "label", None) or f"Example ({n_cities} cities)"
 
@@ -564,84 +713,84 @@ def run_single_DP_experiment(
         print(worst_matrix_preview)
         print()
 
-        #--------------------- Best case on duration_matrix
-        det_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
-
-        start = time.perf_counter()
-        det_optimal_cost, det_optimal_tours = det_agent.solve(
-            method=method, max_optimal_tours=max_optimal_tours
-        )
-        det_elapsed = time.perf_counter() - start
-
         det_matrix = env.duration_matrix
-        assert det_matrix is not None
+        expected_matrix = env.expected_stochastic_duration_matrix
+        assert det_matrix is not None and expected_matrix is not None
 
-        env.destroy_state_table()
-        working_dp_table = None
         best_dp_table_snapshot = None
         expected_dp_table_snapshot = None
         worst_dp_table_snapshot = None
 
-        if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(det_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
-            best_dp_table_snapshot = np.array(working_dp_table, copy=True)
-
-        for t in det_optimal_tours:
-            assert env.validate_tour(t), f"Invalid tour: {t}"
-            recomputed = _tour_cost_value(det_matrix, t)
-            assert abs(recomputed - det_optimal_cost) < _EPS, (
-                f"Cost mismatch: tour_cost={recomputed}, expected={det_optimal_cost}"
-            )
-
-        #--------------------- Best case on expected_stochastic_duration_matrix
-        expected_agent = TSP_DP_Agent(env, scenario_choice="expected")
-
-        start = time.perf_counter()
-        expected_cost, expected_tours = expected_agent.solve(
-            method=method, max_optimal_tours=max_optimal_tours
+        cached = (
+            load_dp_solution(sample_data_id, sample_data_dimension)
+            if cache_enabled
+            else None
         )
-        expected_elapsed = time.perf_counter() - start
-
-        expected_matrix = env.expected_stochastic_duration_matrix
-        assert expected_matrix is not None
-
-        env.destroy_state_table()
-        if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(expected_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
-            expected_dp_table_snapshot = np.array(working_dp_table, copy=True)
-
-        for t in expected_tours:
-            assert env.validate_tour(t), f"Invalid tour: {t}"
-            recomputed = _tour_cost_value(expected_matrix, t)
-            assert abs(recomputed - expected_cost) < _EPS, (
-                f"Cost mismatch: tour_cost={recomputed}, expected={expected_cost}"
-            )
-
-        #--------------------- Worst case on duration_matrix (maximize cost)
-        worst_matrix = env.duration_matrix
-        assert worst_matrix is not None
-
-        worst_agent = TSP_DP_Agent(env, scenario_choice="deterministic")
-
-        start = time.perf_counter()
-        worst_cost, worst_tours = worst_agent.solve(
-            method=method,
-            max_optimal_tours=max_optimal_tours,
-            objective="max",
+        cache_hit = cached is not None and _validate_cached_solution(
+            env, cached, det_matrix, expected_matrix
         )
-        worst_elapsed = time.perf_counter() - start
 
-        env.destroy_state_table()
-        if return_tables:
-            working_dp_table = _compute_held_karp_dp_table(worst_matrix, reuse_table=working_dp_table, depot=env.current_depot_city)
-            worst_dp_table_snapshot = np.array(working_dp_table, copy=True)
-
-        for t in worst_tours:
-            assert env.validate_tour(t), f"Invalid tour: {t}"
-            recomputed = _tour_cost_value(worst_matrix, t)
-            assert abs(recomputed - worst_cost) < _EPS, (
-                f"Cost mismatch: tour_cost={recomputed}, expected={worst_cost}"
+        if cache_hit:
+            det_optimal_cost = cached["best_cost"]
+            det_optimal_tours = [list(t) for t in cached["best_tours"]]
+            expected_cost = cached["expected_cost"]
+            expected_tours = [list(t) for t in cached["expected_tours"]]
+            worst_cost = cached["worst_cost"]
+            worst_tours = [list(t) for t in cached["worst_tours"]]
+            det_elapsed = expected_elapsed = worst_elapsed = 0.0
+            print(
+                f"[DP cache] Loaded best/worst/expected solutions for dimension "
+                f"{sample_data_dimension} (id {sample_data_id}) from cache; "
+                f"skipping DP computation."
             )
+            env.destroy_state_table()
+        else:
+            # Without a DP table there is nothing to compute (only reachable on a
+            # cache miss; a cache hit above needs no table).
+            if env.initialize_dp_table is None:
+                print("Memory not enough to initialize DP table. DP experiment skipped.")
+                return None
+            elif env.initialize_dp_table is False:
+                print("DP table initialization skipped by configuration. DP experiment skipped.")
+                return None
+
+            solved = _solve_dp_cases(env, method, max_optimal_tours, return_tables)
+            det_optimal_cost = solved["det_optimal_cost"]
+            det_optimal_tours = solved["det_optimal_tours"]
+            det_elapsed = solved["det_elapsed"]
+            best_dp_table_snapshot = solved["best_dp_table_snapshot"]
+            expected_cost = solved["expected_cost"]
+            expected_tours = solved["expected_tours"]
+            expected_elapsed = solved["expected_elapsed"]
+            expected_dp_table_snapshot = solved["expected_dp_table_snapshot"]
+            worst_cost = solved["worst_cost"]
+            worst_tours = solved["worst_tours"]
+            worst_elapsed = solved["worst_elapsed"]
+            worst_dp_table_snapshot = solved["worst_dp_table_snapshot"]
+            det_matrix = solved["det_matrix"]
+            expected_matrix = solved["expected_matrix"]
+
+            if cache_enabled:
+                try:
+                    saved_path = save_dp_solution(
+                        sample_data_id,
+                        sample_data_dimension,
+                        {
+                            "best_cost": det_optimal_cost,
+                            "best_tours": det_optimal_tours,
+                            "worst_cost": worst_cost,
+                            "worst_tours": worst_tours,
+                            "expected_cost": expected_cost,
+                            "expected_tours": expected_tours,
+                        },
+                        timestamp=sample_data_timestamp,
+                    )
+                    print(
+                        f"[DP cache] Saved best/worst/expected solutions for dimension "
+                        f"{sample_data_dimension} (id {sample_data_id}) to '{saved_path}'."
+                    )
+                except Exception as exc:
+                    print(f"[DP cache] Failed to save DP solution: {exc}")
 
         det_matrix_for_report = det_matrix
         avg_matrix_for_report = expected_matrix

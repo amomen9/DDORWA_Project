@@ -3,14 +3,17 @@ Library_tsp_test_experiment.py - run the TSP-DRL-Test POMO Attention Model as
 a policy-based experiment of the main repo.
 
 When ``included_algorithms['TSP_TEST']`` is enabled (or
-``global_config['baseline_model'] == 'TSP_TEST'``) the orchestrator calls
-:func:`run_tsp_test_experiment`, which trains the TSP-DRL-Test submodule's
-Attention Model with POMO shared-baseline REINFORCE on the *same* fixed
-``duration_matrix`` instance the RL agents see, under the main-repo standards
-(``eval_interval``, ``n_timesteps``, ``max_episode_length``, ``base_seed``),
-and returns a learning curve in the ``(lc_mean, lc_std, timesteps,
-raw_returns)`` shape so it is drawn next to the A2C/PPO/SAC curves and the
-Bello benchmark.
+``global_config['baseline_model'] == 'TSP_TEST'``) the orchestrator drives the
+TSP-DRL-Test Attention Model through the shared parallel pool via three
+entrypoints - :func:`prepare_tsp_test_experiment` (disk reuse / top-up
+decision), :func:`_run_single_tsp_test_rep` (the pickle-safe per-rep pool
+worker) and :func:`finalize_tsp_test_experiment` (curve assembly + save + plot).
+It trains the submodule's Attention Model with POMO shared-baseline REINFORCE on
+the *same* fixed ``duration_matrix`` instance the RL agents see, under the
+main-repo standards (``eval_interval``, ``n_timesteps``, ``max_episode_length``,
+``base_seed``), and returns a learning curve in the ``(lc_mean, lc_std,
+timesteps, raw_returns)`` shape so it is drawn next to the A2C/PPO/SAC curves and
+the Bello benchmark.
 
 Design (mirrors Library_bello_baseline, with one deliberate difference)
 -----------------------------------------------------------------------
@@ -199,8 +202,8 @@ def _grid_timesteps(n_timesteps: int, eval_interval: int) -> np.ndarray:
     return (np.arange(1, P + 1, dtype=np.int64) * int(eval_interval)).astype(np.int32)
 
 
-def _train_one_rep(*, pkg, cfg, hp, duration_matrix, timesteps_grid, seed,
-                   device, rep_index, n_repetitions):
+def _train_one_rep(*, pkg, cfg, hp, duration_matrix, timesteps_grid, n_timesteps, seed,
+                   device, rep_index, n_repetitions, shared_step_counter=None):
     """Train one POMO Attention Model on the fixed instance; return its curve.
 
     Returns ``(curve, best_tour, best_cost, model)`` where ``curve`` is the
@@ -232,6 +235,28 @@ def _train_one_rep(*, pkg, cfg, hp, duration_matrix, timesteps_grid, seed,
     total_steps = int(cfg.steps)
     targets = [int(round(total_steps * (p + 1) / P)) for p in range(P)]
 
+    # Drive the shared step counter on the env-step scale so the parent renders
+    # the same PPO-style bar for this method (grad steps -> [0, n_timesteps]).
+    n_ts = int(n_timesteps)
+    _progress_stride = max(1, n_ts // 1000)
+    _last_pushed = 0
+
+    def _push_progress(done_steps, grid_p=None):
+        nonlocal _last_pushed
+        if shared_step_counter is None:
+            return
+        if total_steps > 0:
+            val = int(round(done_steps / total_steps * n_ts))
+        elif grid_p is not None:
+            val = int(round(grid_p / P * n_ts))
+        else:
+            val = 0
+        if val > n_ts:
+            val = n_ts
+        if val - _last_pushed >= _progress_stride or (val >= n_ts and _last_pushed < n_ts):
+            shared_step_counter.value = val
+            _last_pushed = val
+
     curve = np.empty(P, dtype=np.float32)
     best_cost = float("inf")
     best_tour = None
@@ -258,6 +283,7 @@ def _train_one_rep(*, pkg, cfg, hp, duration_matrix, timesteps_grid, seed,
             seg_costs.append(float(costs.mean().item()))
             _track_best(costs, tours)
             done += 1
+            _push_progress(done)
 
         if seg_costs:
             mean_cost = float(np.mean(seg_costs))
@@ -269,8 +295,10 @@ def _train_one_rep(*, pkg, cfg, hp, duration_matrix, timesteps_grid, seed,
                 mean_cost = float(costs.mean().item())
                 _track_best(costs, tours)
         curve[p] = -mean_cost  # RL return convention: higher (less negative) is better
+        _push_progress(done, grid_p=p + 1)
 
-    print(f"  [{TSP_TEST_ALGO}] rep {rep_index + 1}/{n_repetitions}: best tour cost {best_cost:.4f}")
+    if shared_step_counter is not None:
+        shared_step_counter.value = n_ts
     return curve, best_tour, best_cost, model
 
 
@@ -298,7 +326,7 @@ def _save_tsp_test_checkpoint(*, model, hp, n_cities, rep_index, metadata_base,
     return ck.file_path
 
 
-def run_tsp_test_experiment(
+def prepare_tsp_test_experiment(
     *,
     env,
     global_config,
@@ -308,24 +336,33 @@ def run_tsp_test_experiment(
     max_episode_length,
     base_seed,
     data_sheets_dir,
-    plots_dir,
-    format_sheets=False,
     formatted_sheets=False,
     match_training_matrices=True,
 ):
-    """Load-or-train the TSP-DRL-Test POMO model on the env's fixed instance.
+    """Main-process disk-load + top-up decision for the TSP-DRL-Test experiment.
+
+    The old monolithic ``run_tsp_test_experiment`` is split into three so TSP_TEST
+    can run inside the shared parallel pool: this ``prepare`` step (disk reuse,
+    main process), the pickle-safe per-rep worker
+    :func:`_run_single_tsp_test_rep` (pool), and
+    :func:`finalize_tsp_test_experiment` (curve assembly + save + plot, main
+    process).
 
     The target repetition count comes from ``tsp_test_config['n_repetitions']``
-    (decoupled from the project-wide ``n_repetitions``, like the Bello
-    benchmark). Disk reuse never keys on the repetition count: every repetition
-    already in TSP_TEST.xlsx is loaded, and only the shortfall
-    ``target - on_disk`` is trained and appended.
+    (decoupled from the project-wide ``n_repetitions``, like the Bello benchmark).
+    Disk reuse never keys on the repetition count: every repetition already in
+    TSP_TEST.xlsx is loaded, and only the shortfall ``target - on_disk`` is
+    trained. A matching workbook is always consulted regardless of the global
+    ``use_existing_disk_data`` flag.
 
-    Returns ``(result, curve_label)`` where ``result`` is
-    ``(lc_mean, lc_std, timesteps, raw_returns)`` or ``None`` if the experiment
-    could not be produced.
+    Returns a plan dict:
+      ``{"status": "ready", "result": (...), "curve_label": str}``
+          nothing to train (fully covered by disk).
+      ``{"status": "train", "n_to_train": int, "curve_label": str, ...}``
+          train ``n_to_train`` reps in the pool, then call
+          :func:`finalize_tsp_test_experiment`.
     """
-    from .Helper_excel import _load_results_from_excel, save_algorithm_workbook
+    from .Helper_excel import _load_results_from_excel
     from .Library_env_elements import env_matrices_text_and_hash
 
     duration_matrix = np.asarray(getattr(env, "duration_matrix"), dtype=float)
@@ -344,8 +381,6 @@ def run_tsp_test_experiment(
     excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
 
     # ── Load whatever repetitions already exist on disk ──────────────────────
-    # A matching workbook is always consulted regardless of the global
-    # ``use_existing_disk_data`` flag (same policy as the Bello benchmark).
     disk_raw = None  # (D, grid_len) per-repetition curves recovered from disk
     if os.path.isfile(excel_path):
         try:
@@ -387,22 +422,21 @@ def run_tsp_test_experiment(
             f"[{TSP_TEST_ALGO}] Loaded all {disk_reps} repetition(s) from {excel_path} "
             f"(>= target {target_reps}); no training needed."
         )
-        return (lc_mean, lc_std, timesteps_grid, raw_returns), curve_label
+        return {
+            "status": "ready",
+            "result": (lc_mean, lc_std, timesteps_grid, raw_returns),
+            "curve_label": curve_label,
+        }
 
     if disk_reps > 0:
         print(
             f"[{TSP_TEST_ALGO}] Found {disk_reps} repetition(s) on disk; topping up to "
             f"the target of {target_reps} by training {n_to_train} more."
         )
-
-    # ── Train the missing repetitions ─────────────────────────────────────────
-    pkg = _import_tsp_test()
-    cfg = _build_cfg(pkg, hp, n_cities)
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(
-        f"[{TSP_TEST_ALGO}] Training POMO Attention Model on the {n_cities}-city instance "
-        f"({n_to_train} new rep(s), {hp['steps']} grad steps/rep, "
-        f"{hp['batch']}x{hp['pomo_size']} trajectories/step, device {device})."
+        f"[{TSP_TEST_ALGO}] POMO Attention Model on the {n_cities}-city instance: "
+        f"{n_to_train} new rep(s) queued to the shared pool "
+        f"({hp['steps']} grad steps/rep, {hp['batch']}x{hp['pomo_size']} trajectories/step)."
     )
 
     instance_text, instance_hash = (None, None)
@@ -419,34 +453,138 @@ def run_tsp_test_experiment(
                               "n_layers", "lr", "clip_logits")},
     }
 
+    # Pre-create the checkpoint dir once in the main process so concurrent workers
+    # don't race on it.
+    try:
+        from .Library_checkpointing import tsp_actor_checkpoint_path
+        tsp_actor_checkpoint_path(algo_type=TSP_TEST_ALGO, rep_index=0).ensure_dir()
+    except Exception:
+        pass
+
+    return {
+        "status": "train",
+        "n_to_train": int(n_to_train),
+        "disk_reps": int(disk_reps),
+        "target_reps": int(target_reps),
+        "disk_raw": disk_raw,
+        "duration_matrix": duration_matrix,
+        "n_cities": int(n_cities),
+        "hp": hp,
+        "curve_label": curve_label,
+        "timesteps_grid": timesteps_grid,
+        "n_timesteps": int(n_timesteps),
+        "eval_interval": int(eval_interval),
+        "metadata_base": metadata_base,
+        "instance_hash": instance_hash,
+        "instance_text": instance_text,
+        "match_hp": match_hp,
+        "excel_path": excel_path,
+        "base_filename": base_filename,
+    }
+
+
+def _run_single_tsp_test_rep(
+    *,
+    duration_matrix,
+    n_cities,
+    hp,
+    n_timesteps,
+    timesteps_grid,
+    seed,
+    rep_index,
+    n_repetitions,
+    metadata_base,
+    instance_hash,
+    instance_text,
+    shared_step_counter=None,
+):
+    """Train one TSP-DRL-Test repetition in a worker process (pickle-safe).
+
+    Mirrors the A2C/SAC/PPO per-rep worker: pins to a single CPU thread, trains on
+    the fixed instance, drives ``shared_step_counter`` so the parent renders a
+    PPO-style bar, saves its own checkpoint, and returns
+    ``(curve, best_tour, best_cost)``.
+    """
+    try:
+        torch.set_num_threads(1)
+    except Exception:
+        pass
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
+
+    pkg = _import_tsp_test()
+    cfg = _build_cfg(pkg, hp, int(n_cities))
+    device = torch.device("cpu")
+
+    curve, best_tour, best_cost, model = _train_one_rep(
+        pkg=pkg,
+        cfg=cfg,
+        hp=hp,
+        duration_matrix=np.asarray(duration_matrix, dtype=float),
+        timesteps_grid=np.asarray(timesteps_grid),
+        n_timesteps=int(n_timesteps),
+        seed=int(seed),
+        device=device,
+        rep_index=int(rep_index),
+        n_repetitions=int(n_repetitions),
+        shared_step_counter=shared_step_counter,
+    )
+
+    try:
+        _save_tsp_test_checkpoint(
+            model=model, hp=hp, n_cities=int(n_cities), rep_index=int(rep_index),
+            metadata_base=metadata_base, instance_hash=instance_hash,
+            instance_text=instance_text,
+        )
+    except Exception as exc:
+        print(f"[{TSP_TEST_ALGO}] Could not save rep {rep_index} checkpoint: {exc}")
+
+    if shared_step_counter is not None:
+        shared_step_counter.value = int(n_timesteps)
+    return curve, best_tour, best_cost
+
+
+def finalize_tsp_test_experiment(
+    plan,
+    new_rep_results,
+    *,
+    base_seed,
+    data_sheets_dir,
+    plots_dir,
+    global_config,
+    format_sheets=False,
+):
+    """Combine disk + freshly trained TSP-DRL-Test reps into the method's curve.
+
+    ``new_rep_results`` is the list of ``(curve, best_tour, best_cost)`` tuples
+    returned by :func:`_run_single_tsp_test_rep` for this run's reps, in rep
+    order. Assembles the mean/std curve, saves the combined workbook, draws the
+    reconstructed-route plot, and returns ``(result_tuple, curve_label)``.
+    """
+    from .Helper_excel import save_algorithm_workbook
+
+    disk_raw = plan["disk_raw"]
+    disk_reps = int(plan["disk_reps"])
+    target_reps = int(plan["target_reps"])
+    timesteps_grid = plan["timesteps_grid"]
+    duration_matrix = plan["duration_matrix"]
+    excel_path = plan["excel_path"]
+    base_filename = plan["base_filename"]
+    match_hp = plan["match_hp"]
+    curve_label = plan["curve_label"]
+
     new_curves = []
     overall_best_cost = float("inf")
     overall_best_tour = None
-    for i in range(n_to_train):
-        rep_index = disk_reps + i  # continue numbering after the on-disk repetitions
-        curve, best_tour, best_cost, model = _train_one_rep(
-            pkg=pkg,
-            cfg=cfg,
-            hp=hp,
-            duration_matrix=duration_matrix,
-            timesteps_grid=timesteps_grid,
-            seed=int(base_seed) + rep_index,
-            device=device,
-            rep_index=rep_index,
-            n_repetitions=target_reps,
-        )
-        new_curves.append(curve)
+    for i, (curve, best_tour, best_cost) in enumerate(new_rep_results):
+        new_curves.append(np.asarray(curve, dtype=np.float32))
+        rep_index = disk_reps + i
+        print(f"  [{TSP_TEST_ALGO}] rep {rep_index + 1}/{target_reps}: best tour cost {best_cost:.4f}")
         if best_tour is not None and best_cost < overall_best_cost:
             overall_best_cost = best_cost
             overall_best_tour = best_tour
-        try:
-            _save_tsp_test_checkpoint(
-                model=model, hp=hp, n_cities=n_cities, rep_index=rep_index,
-                metadata_base=metadata_base, instance_hash=instance_hash,
-                instance_text=instance_text,
-            )
-        except Exception as exc:
-            print(f"[{TSP_TEST_ALGO}] Could not save rep {rep_index} checkpoint: {exc}")
 
     new_raw = np.asarray(new_curves, dtype=np.float32)                # (n_to_train, grid_len)
     if disk_raw is not None:

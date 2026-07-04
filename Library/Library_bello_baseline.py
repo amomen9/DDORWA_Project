@@ -1,10 +1,13 @@
 """
 Library_bello_baseline.py - run the TSP-DRL_Bello Pointer Network as a baseline.
 
-When ``global_config['baseline_model'] == 'Bello'`` the orchestrator calls
-:func:`run_bello_baseline`, which trains the (re-architected) Bello actor/critic
-on the *same* fixed ``duration_matrix`` instance the RL agents see, under the
-main-repo standards (``eval_interval``, ``n_timesteps``, ``n_repetitions``,
+When ``global_config['baseline_model'] == 'Bello'`` the orchestrator drives the
+(re-architected) Bello actor/critic through the shared parallel pool via three
+entrypoints - :func:`prepare_bello_baseline` (disk reuse / top-up decision),
+:func:`_run_single_bello_rep` (the pickle-safe per-rep pool worker) and
+:func:`finalize_bello_baseline` (curve assembly + save + plot). It trains on the
+*same* fixed ``duration_matrix`` instance the RL agents see, under the main-repo
+standards (``eval_interval``, ``n_timesteps``, ``n_repetitions``,
 ``max_episode_length``, ``base_seed``), and returns a learning curve in the same
 ``(lc_mean, lc_std, timesteps, raw_returns)`` shape so it can be drawn as the
 benchmark curve.
@@ -144,7 +147,8 @@ def _grid_timesteps(n_timesteps: int, eval_interval: int) -> np.ndarray:
 
 
 def _train_one_rep(*, bello_actor, bello_critic, bello_env, cfg, duration_matrix,
-                   timesteps_grid, n_timesteps, seed, device, rep_index, n_repetitions):
+                   timesteps_grid, n_timesteps, seed, device, rep_index, n_repetitions,
+                   shared_step_counter=None):
     """Train one Bello actor/critic on the fixed instance and return its curve.
 
     Returns ``(curve, best_tour, best_cost, actor)`` where ``curve`` is the
@@ -176,6 +180,29 @@ def _train_one_rep(*, bello_actor, bello_critic, bello_env, cfg, duration_matrix
     total_steps = int(cfg.steps)
     targets = [int(round(total_steps * (p + 1) / P)) for p in range(P)]
 
+    # Drive the shared step counter on the env-step scale so the parent process
+    # renders the same PPO-style bar for this method: map completed grad steps
+    # (done/total_steps) onto [0, n_timesteps], throttled like the PG loops.
+    n_ts = int(n_timesteps)
+    _progress_stride = max(1, n_ts // 1000)
+    _last_pushed = 0
+
+    def _push_progress(done_steps, grid_p=None):
+        nonlocal _last_pushed
+        if shared_step_counter is None:
+            return
+        if total_steps > 0:
+            val = int(round(done_steps / total_steps * n_ts))
+        elif grid_p is not None:
+            val = int(round(grid_p / P * n_ts))
+        else:
+            val = 0
+        if val > n_ts:
+            val = n_ts
+        if val - _last_pushed >= _progress_stride or (val >= n_ts and _last_pushed < n_ts):
+            shared_step_counter.value = val
+            _last_pushed = val
+
     curve = np.empty(P, dtype=np.float32)
     best_cost = float("inf")
     best_tour = None
@@ -205,6 +232,7 @@ def _train_one_rep(*, bello_actor, bello_critic, bello_env, cfg, duration_matrix
                 best_cost = step_min
                 best_tour = [int(c) for c in pred_tour[step_min_idx].tolist()]
             done += 1
+            _push_progress(done)
 
         if seg_costs:
             mean_cost = float(np.mean(seg_costs))
@@ -219,8 +247,10 @@ def _train_one_rep(*, bello_actor, bello_critic, bello_env, cfg, duration_matrix
                     best_cost = float(rl[mi].item())
                     best_tour = [int(c) for c in pt[mi].tolist()]
         curve[p] = -mean_cost  # RL return convention: higher (less negative) is better
+        _push_progress(done, grid_p=p + 1)
 
-    print(f"  [BELLO] rep {rep_index + 1}/{n_repetitions}: best tour cost {best_cost:.4f}")
+    if shared_step_counter is not None:
+        shared_step_counter.value = n_ts
     return curve, best_tour, best_cost, act
 
 
@@ -247,38 +277,41 @@ def _save_bello_checkpoint(*, actor, cfg, n_cities, rep_index, metadata_base, in
     return ck.file_path
 
 
-def run_bello_baseline(
+def prepare_bello_baseline(
     *,
     env,
     global_config,
-    n_repetitions=None,
     n_timesteps,
     eval_interval,
     max_episode_length,
     base_seed,
     data_sheets_dir,
-    plots_dir,
-    format_sheets=False,
     formatted_sheets=False,
     match_training_matrices=True,
-    optimum_return=None,
 ):
-    """Load-or-train the Bello benchmark on the env's fixed instance.
+    """Main-process disk-load + top-up decision for the Bello benchmark.
+
+    The old monolithic ``run_bello_baseline`` is split into three so Bello can run
+    inside the shared parallel pool: this ``prepare`` step (disk reuse, main
+    process), the pickle-safe per-rep worker :func:`_run_single_bello_rep` (pool),
+    and :func:`finalize_bello_baseline` (curve assembly + save + plot, main
+    process).
 
     The benchmark always targets :data:`BELLO_N_REPETITIONS` repetitions,
-    independent of the project-wide ``n_repetitions`` (accepted but ignored, since
-    the orchestrator passes it for every algorithm). Disk reuse never keys on the
+    independent of the project-wide ``n_repetitions``. Disk reuse never keys on the
     repetition count: every repetition already in BELLO.xlsx is loaded, and only
-    the shortfall ``target - on_disk`` is trained and appended. A workbook that
-    already holds at least the target is reused without any training.
+    the shortfall ``target - on_disk`` is trained. ``use_existing_disk_data`` is
+    forced True for Bello (a matching workbook is always consulted).
 
-    Returns ``(lc_mean, lc_std, timesteps, raw_returns)`` (the benchmark curve)
-    or ``None`` if the baseline could not be produced.
+    Returns a plan dict:
+      ``{"status": "ready", "result": (lc_mean, lc_std, timesteps, raw_or_None)}``
+          nothing to train (fully covered by disk / legacy workbook).
+      ``{"status": "train", "n_to_train": int, ...}``
+          train ``n_to_train`` reps in the pool, then call
+          :func:`finalize_bello_baseline`.
     """
-    from .Helper_excel import _load_results_from_excel, save_algorithm_workbook
+    from .Helper_excel import _load_results_from_excel
     from .Library_env_elements import env_matrices_text_and_hash
-
-    del n_repetitions  # benchmark rep count is fixed; see BELLO_N_REPETITIONS
 
     duration_matrix = np.asarray(getattr(env, "duration_matrix"), dtype=float)
     n_cities = int(duration_matrix.shape[0])
@@ -296,8 +329,6 @@ def run_bello_baseline(
     excel_path = os.path.join(data_sheets_dir, f"{base_filename}.xlsx")
 
     # ── Load whatever repetitions already exist on disk ─────────────────────────
-    # ``use_existing_disk_data`` is forced True for Bello: a matching workbook is
-    # always consulted regardless of the global flag.
     disk_raw = None  # (D, grid_len) per-repetition curves recovered from disk
     if os.path.isfile(excel_path):
         try:
@@ -320,7 +351,7 @@ def run_bello_baseline(
                 lc_std = np.asarray(entry["learning_curve_std"], dtype=np.float32)
                 ts = np.asarray(entry["timesteps"], dtype=np.int32)
                 print(f"[BELLO] Loaded baseline curve from {excel_path} (no per-rep data; reused as-is).")
-                return lc, lc_std, ts, None
+                return {"status": "ready", "result": (lc, lc_std, ts, None)}
             else:
                 print(
                     "[BELLO] Disk per-rep grid differs from the current standards; "
@@ -346,21 +377,16 @@ def run_bello_baseline(
             f"[BELLO] Loaded all {disk_reps} repetition(s) from {excel_path} "
             f"(>= target {target_reps}); no training needed."
         )
-        return lc_mean, lc_std, timesteps_grid, raw_returns
+        return {"status": "ready", "result": (lc_mean, lc_std, timesteps_grid, raw_returns)}
 
     if disk_reps > 0:
         print(
             f"[BELLO] Found {disk_reps} repetition(s) on disk; topping up to the "
             f"target of {target_reps} by training {n_to_train} more."
         )
-
-    # ── Train the missing repetitions ──────────────────────────────────────────
-    bello_config, bello_actor, bello_critic, bello_env = _import_bello()
-    cfg = _build_bello_cfg(bello_config, n_cities)
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(
-        f"[BELLO] Training Pointer Network baseline on the {n_cities}-city instance "
-        f"({n_to_train} new rep(s), {int(cfg.steps)} grad steps/rep, batch {int(cfg.batch)}, device {device})."
+        f"[BELLO] Pointer Network baseline on the {n_cities}-city instance: "
+        f"{n_to_train} new rep(s) queued to the shared pool."
     )
 
     instance_text, instance_hash = (None, None)
@@ -376,35 +402,135 @@ def run_bello_baseline(
         **{k: BELLO_IMMUTABLE_HP[k] for k in ("lr", "embed", "hidden", "clip_logits", "decode_type")},
     }
 
+    # Pre-create the checkpoint dir once in the main process so concurrent workers
+    # don't race on it (Config also uses exist_ok, so this is belt-and-braces).
+    try:
+        from .Library_checkpointing import tsp_actor_checkpoint_path
+        tsp_actor_checkpoint_path(algo_type=_BELLO_ALGO, rep_index=0).ensure_dir()
+    except Exception:
+        pass
+
+    return {
+        "status": "train",
+        "n_to_train": int(n_to_train),
+        "disk_reps": int(disk_reps),
+        "target_reps": int(target_reps),
+        "disk_raw": disk_raw,
+        "duration_matrix": duration_matrix,
+        "n_cities": int(n_cities),
+        "timesteps_grid": timesteps_grid,
+        "n_timesteps": int(n_timesteps),
+        "eval_interval": int(eval_interval),
+        "metadata_base": metadata_base,
+        "instance_hash": instance_hash,
+        "instance_text": instance_text,
+        "match_hp": match_hp,
+        "excel_path": excel_path,
+        "base_filename": base_filename,
+    }
+
+
+def _run_single_bello_rep(
+    *,
+    duration_matrix,
+    n_cities,
+    n_timesteps,
+    timesteps_grid,
+    seed,
+    rep_index,
+    n_repetitions,
+    metadata_base,
+    instance_hash,
+    instance_text,
+    shared_step_counter=None,
+):
+    """Train one Bello repetition in a worker process (pickle-safe).
+
+    Mirrors the A2C/SAC/PPO per-rep worker: pins to a single CPU thread, trains on
+    the fixed instance, drives ``shared_step_counter`` so the parent renders a
+    PPO-style bar, saves its own checkpoint, and returns
+    ``(curve, best_tour, best_cost)``.
+    """
+    try:
+        torch.set_num_threads(1)
+    except Exception:
+        pass
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
+
+    bello_config, bello_actor, bello_critic, bello_env = _import_bello()
+    cfg = _build_bello_cfg(bello_config, int(n_cities))
+    device = torch.device("cpu")
+
+    curve, best_tour, best_cost, actor = _train_one_rep(
+        bello_actor=bello_actor,
+        bello_critic=bello_critic,
+        bello_env=bello_env,
+        cfg=cfg,
+        duration_matrix=np.asarray(duration_matrix, dtype=float),
+        timesteps_grid=np.asarray(timesteps_grid),
+        n_timesteps=int(n_timesteps),
+        seed=int(seed),
+        device=device,
+        rep_index=int(rep_index),
+        n_repetitions=int(n_repetitions),
+        shared_step_counter=shared_step_counter,
+    )
+
+    try:
+        _save_bello_checkpoint(
+            actor=actor, cfg=cfg, n_cities=int(n_cities), rep_index=int(rep_index),
+            metadata_base=metadata_base, instance_hash=instance_hash, instance_text=instance_text,
+        )
+    except Exception as exc:
+        print(f"[BELLO] Could not save rep {rep_index} checkpoint: {exc}")
+
+    if shared_step_counter is not None:
+        shared_step_counter.value = int(n_timesteps)
+    return curve, best_tour, best_cost
+
+
+def finalize_bello_baseline(
+    plan,
+    new_rep_results,
+    *,
+    base_seed,
+    data_sheets_dir,
+    plots_dir,
+    global_config,
+    format_sheets=False,
+):
+    """Combine disk + freshly trained Bello reps and produce the benchmark curve.
+
+    ``new_rep_results`` is the list of ``(curve, best_tour, best_cost)`` tuples
+    returned by :func:`_run_single_bello_rep` for this run's reps, in rep order.
+    Assembles the mean/std curve, saves the combined workbook, draws the
+    reconstructed-route plot, and returns ``(lc_mean, lc_std, timesteps,
+    raw_returns)``.
+    """
+    from .Helper_excel import save_algorithm_workbook
+
+    disk_raw = plan["disk_raw"]
+    disk_reps = int(plan["disk_reps"])
+    target_reps = int(plan["target_reps"])
+    timesteps_grid = plan["timesteps_grid"]
+    duration_matrix = plan["duration_matrix"]
+    excel_path = plan["excel_path"]
+    base_filename = plan["base_filename"]
+    match_hp = plan["match_hp"]
+
     new_curves = []
     overall_best_cost = float("inf")
     overall_best_tour = None
-    for i in range(n_to_train):
-        rep_index = disk_reps + i  # continue numbering after the on-disk repetitions
-        curve, best_tour, best_cost, actor = _train_one_rep(
-            bello_actor=bello_actor,
-            bello_critic=bello_critic,
-            bello_env=bello_env,
-            cfg=cfg,
-            duration_matrix=duration_matrix,
-            timesteps_grid=timesteps_grid,
-            n_timesteps=n_timesteps,
-            seed=int(base_seed) + rep_index,
-            device=device,
-            rep_index=rep_index,
-            n_repetitions=target_reps,
-        )
-        new_curves.append(curve)
+    for i, (curve, best_tour, best_cost) in enumerate(new_rep_results):
+        new_curves.append(np.asarray(curve, dtype=np.float32))
+        rep_index = disk_reps + i
+        print(f"  [BELLO] rep {rep_index + 1}/{target_reps}: best tour cost {best_cost:.4f}")
         if best_tour is not None and best_cost < overall_best_cost:
             overall_best_cost = best_cost
             overall_best_tour = best_tour
-        try:
-            _save_bello_checkpoint(
-                actor=actor, cfg=cfg, n_cities=n_cities, rep_index=rep_index,
-                metadata_base=metadata_base, instance_hash=instance_hash, instance_text=instance_text,
-            )
-        except Exception as exc:
-            print(f"[BELLO] Could not save rep {rep_index} checkpoint: {exc}")
 
     new_raw = np.asarray(new_curves, dtype=np.float32)                # (n_to_train, grid_len)
     if disk_raw is not None:

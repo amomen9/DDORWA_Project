@@ -280,8 +280,15 @@ class StochasticTSPEnvironment:
                     f"!!!Memory not enough to run the DP solution!!! Needed memory: {needed_GB:.2f}GB <-> Free OS memory: {free_GB:.2f}GB."
                 )
                 self.initialize_dp_table = None
-            else:
-                self.construct_state_table()
+            # NOTE: construct_state_table() is intentionally NOT called eagerly.
+            # The tabular (city, subset) -> state-index table is by far the
+            # largest allocation in the DP path (~(n-1)*2**(n-2) Python tuples +
+            # dict entries), yet the Held-Karp solver never reads it and the
+            # deep-RL agents run with current_state == 0 (it is destroyed before
+            # training begins). Building it here only spiked RAM and pushed the
+            # DP node ceiling far below what the solver actually needs. Call
+            # construct_state_table() explicitly if/when a tabular agent that
+            # indexes current_state is added.
 
         if self.initialize_noise:
             self.reseed_noise(self.seed, advance_depot=False)

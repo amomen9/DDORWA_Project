@@ -137,6 +137,34 @@ mat_group={
     "seed": None,
 }
 matrix_groups.append(mat_group)
+mat_group={
+    "dimensions": 27,
+    "duration_symmetric": True,
+    "uncertainty_symmetric": False,
+    "inclusion_symmetric": False,
+    "n_uncertain_routes": 5,
+    "min_durn": 1,
+    "max_durn": 100,
+    "min_uncertainty": 0.0,
+    "max_uncertainty": 10.0,
+    "uncertainty_scale": 0.2,
+    "seed": None,
+}
+matrix_groups.append(mat_group)
+mat_group={
+    "dimensions": 29,
+    "duration_symmetric": True,
+    "uncertainty_symmetric": False,
+    "inclusion_symmetric": False,
+    "n_uncertain_routes": 5,
+    "min_durn": 1,
+    "max_durn": 100,
+    "min_uncertainty": 0.0,
+    "max_uncertainty": 10.0,
+    "uncertainty_scale": 0.2,
+    "seed": None,
+}
+matrix_groups.append(mat_group)
 
 mat_group={
     "dimensions": 30,

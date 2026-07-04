@@ -28,16 +28,13 @@ def dp_memory_estimation(n, method="bottom_up"):
     if n <= 2:
         total = 0
     elif method == "bottom_up":
-        n_subset_count = 2**n
-        # Outer list: 56-byte header + 8 bytes per pointer
-        outer_list = 56 + n_subset_count * 8
-        # Each inner list: 56-byte header + n * 8-byte pointers
-        inner_lists = n_subset_count * (56 + n * 8)
-        # Unique float objects stored in valid (S, l) cells:
-        #   sum_{k=1}^{n-1} k * C(n-1, k) = (n-1) * 2^{n-2}
-        num_floats = (n - 1) * 2**(n - 2)
-        float_objects = num_floats * 28  # CPython float is 28 bytes
-        total = outer_list + inner_lists + float_objects
+        # Compact Held-Karp cost table (NumPy float64), indexed over the n-1
+        # non-depot cities: 2^{n-1} rows x (n-1) cols x 8 bytes. One buffer is
+        # reused across the best/worst/expected solves, so this single array is
+        # the whole DP-path peak. (Was a Python list-of-lists at ~250 B/cell,
+        # plus an unmodeled ~250 B/cell environment state table that dominated
+        # RAM; the state table is no longer built during the DP solve.)
+        total = 2**(n - 1) * (n - 1) * 8 + 128
     elif method == "top_down":
         # Number of DP states:
         #   i=0: 2^{n-1} subsets; i=j (j>=1): 2^{n-2} subsets each

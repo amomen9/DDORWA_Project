@@ -40,6 +40,61 @@ def _open_in_file_explorer(path: str) -> None:
         print(f"[explorer] Could not open '{path}' in file explorer: {exc}")
 
 
+def _build_pg_setting_tasks(
+    *, env, job, sp, n_repetitions, n_timesteps, eval_interval, max_episode_length,
+    base_seed, use_saved_disk_networks_checkpoints, skip_selection_hyperparameter_match,
+    match_training_matrices, n_eval_episodes=1,
+):
+    """Build the per-repetition parallel tasks for one A2C/SAC/PPO setting.
+
+    Each task is a ``{"fn", "kwargs"}`` dict consumed by the unified pool engine
+    (``run_parallel_task_groups``), which injects the ``shared_step_counter``.
+    Mirrors the kwargs the old ``_run_pending_parallel`` built inline.
+    """
+    kw = dict(job["kwargs"])
+    method = str(job["method"]).lower()
+    tasks = []
+    for r in range(n_repetitions):
+        tasks.append({
+            "fn": _run_single_repetition,
+            "kwargs": dict(
+                env=env,
+                policy_based_method=method,
+                actor_hidden_nn=kw["actor_hidden_nn"],
+                critic_hidden_nn=kw.get("critic_hidden_nn", np.array([64, 64])),
+                actor_lr=kw["actor_lr"],
+                critic_lr=kw.get("critic_lr", 0.001),
+                gamma=kw["gamma"],
+                max_episode_length=max_episode_length,
+                n_timesteps=n_timesteps,
+                eval_interval=eval_interval,
+                n_eval_episodes=n_eval_episodes,
+                run_seed=base_seed + r,
+                rep_index=r,
+                n_repetitions=n_repetitions,
+                enable_progress_bar=False,
+                TN_step=int(kw.get("TN_step", 10)),
+                alpha=float(kw.get("alpha", 0.2)),
+                alpha_lr=float(kw.get("alpha_lr", 0.001)),
+                auto_tune_alpha=bool(kw.get("auto_tune_alpha", True)),
+                target_entropy_ratio=float(kw.get("target_entropy_ratio", 0.98)),
+                tau=float(kw.get("tau", 0.005)),
+                gae_lambda=float(kw.get("gae_lambda", 0.95)),
+                clip_epsilon=float(kw.get("clip_epsilon", 0.2)),
+                n_epochs=int(kw.get("n_epochs", 4)),
+                entropy_coef=float(kw.get("entropy_coef", 0.01)),
+                value_coef=float(kw.get("value_coef", 0.5)),
+                full_episode_updates=bool(kw.get("full_episode_updates", True)),
+                rollout_steps=int(kw.get("rollout_steps", 2048)),
+                checkpoint_suffix=f"S{sp + 1}",
+                use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+                skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+                match_training_matrices=match_training_matrices,
+            ),
+        })
+    return tasks
+
+
 # ── Main orchestrator ─────────────────────────────────────────────────────────
 
 def run_selected_experiments(
@@ -120,6 +175,11 @@ def run_selected_experiments(
     formatted_sheets = bool(gc.get("formatted_sheets", False))
     n_timesteps = int(gc.get("n_timesteps", 100000))
     eval_interval = int(gc.get("eval_interval", 250))
+    # Training-time greedy-eval episodes per eval point. The depot cycles on
+    # every env.reset(), so a single eval episode measures a different depot at
+    # each eval point and the learning curve zig-zags for measurement reasons
+    # alone; averaging over several consecutive depots removes that artefact.
+    n_eval_episodes = int(gc.get("n_eval_episodes", 1))
     max_episode_length = int(gc.get("max_episode_length", 500))
     base_seed = int(gc.get("base_seed", 42))
     curve_plot = gc.get("curve_plot", False)
@@ -184,7 +244,6 @@ def run_selected_experiments(
         _load_results_from_excel,
         save_algorithm_workbook,
     )
-    from .Helper_parallel_run import _run_pending_parallel
 
     curve_confidence_interval = float(curve_confidence_interval)
     if curve_confidence_interval < 0.0 or curve_confidence_interval >= 1.0:
@@ -401,25 +460,147 @@ def run_selected_experiments(
 
         offset += n_jobs
 
-    if pending_settings:
-        cpu_count = os.cpu_count() or 1
-        available_workers = max(
-            1,
-            cpu_count - max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2))),
+    # ── Build the unified parallel task list ─────────────────────────────────
+    # Every algorithm family feeds (setting/rep) tasks into ONE process pool so
+    # the worker budget (dop = cpu_count - MIN_UNUSED_CPU_CORES) is shared across
+    # the A2C/SAC/PPO settings, the BELLO baseline and the TSP_TEST experiment.
+    # Any surplus beyond dop queues inside the pool automatically. BELLO and
+    # TSP_TEST do their disk-load / top-up decision here (main process); only the
+    # reps that still need training become pool tasks, and their results are
+    # finalized after the pool (curve assembly, workbook, route plot, promotion).
+    from .Helper_parallel_run import run_parallel_task_groups
+
+    # BELLO baseline: decide how many reps still need training (disk top-up).
+    bello_plan = None
+    if baseline_algo_upper == "BELLO":
+        from .Library_bello_baseline import prepare_bello_baseline
+        bello_plan = prepare_bello_baseline(
+            env=env, global_config=gc, n_timesteps=n_timesteps, eval_interval=eval_interval,
+            max_episode_length=max_episode_length, base_seed=base_seed,
+            data_sheets_dir=data_sheets_dir, formatted_sheets=formatted_sheets,
+            match_training_matrices=match_training_matrices,
         )
-        total_tasks = len(pending_settings) * n_repetitions
-        max_workers = min(total_tasks, available_workers)
+
+    # TSP_TEST experiment: decide how many reps still need training (disk top-up).
+    tsp_test_plan = None
+    if any(str(e).upper() == "TSP_TEST" for e in experiments):
+        from .Library_tsp_test_experiment import prepare_tsp_test_experiment
+        tsp_test_plan = prepare_tsp_test_experiment(
+            env=env, global_config=gc, algo_config=tsp_test_config,
+            n_timesteps=n_timesteps, eval_interval=eval_interval,
+            max_episode_length=max_episode_length, base_seed=base_seed,
+            data_sheets_dir=data_sheets_dir, formatted_sheets=formatted_sheets,
+            match_training_matrices=match_training_matrices,
+        )
+
+    # Assemble the task groups (PG settings + BELLO reps + TSP_TEST reps).
+    task_groups = []
+    multi_pg = len(pending_settings) > 1
+    for sp, (global_idx, job) in enumerate(pending_settings):
+        task_groups.append({
+            "key": f"PG:{sp}",
+            "desc": str(job["method"]).upper(),
+            "suffix": f" (S{sp + 1})" if multi_pg else "",
+            "total": n_timesteps,
+            "tasks": _build_pg_setting_tasks(
+                env=env, job=job, sp=sp, n_repetitions=n_repetitions,
+                n_timesteps=n_timesteps, eval_interval=eval_interval,
+                max_episode_length=max_episode_length, base_seed=base_seed,
+                use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
+                skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
+                match_training_matrices=match_training_matrices,
+                n_eval_episodes=n_eval_episodes,
+            ),
+        })
+
+    bello_n_to_train = 0
+    if bello_plan is not None and bello_plan["status"] == "train":
+        from .Library_bello_baseline import _run_single_bello_rep
+        bello_n_to_train = int(bello_plan["n_to_train"])
+        if bello_n_to_train > 0:
+            bello_tasks = []
+            for i in range(bello_n_to_train):
+                rep_index = int(bello_plan["disk_reps"]) + i
+                bello_tasks.append({
+                    "fn": _run_single_bello_rep,
+                    "kwargs": dict(
+                        duration_matrix=bello_plan["duration_matrix"],
+                        n_cities=bello_plan["n_cities"],
+                        n_timesteps=bello_plan["n_timesteps"],
+                        timesteps_grid=bello_plan["timesteps_grid"],
+                        seed=int(base_seed) + rep_index,
+                        rep_index=rep_index,
+                        n_repetitions=int(bello_plan["target_reps"]),
+                        metadata_base=bello_plan["metadata_base"],
+                        instance_hash=bello_plan["instance_hash"],
+                        instance_text=bello_plan["instance_text"],
+                    ),
+                })
+            task_groups.append({
+                "key": "BELLO", "desc": "BELLO", "suffix": "",
+                "total": n_timesteps, "tasks": bello_tasks,
+            })
+
+    tsp_test_n_to_train = 0
+    if tsp_test_plan is not None and tsp_test_plan["status"] == "train":
+        from .Library_tsp_test_experiment import _run_single_tsp_test_rep
+        tsp_test_n_to_train = int(tsp_test_plan["n_to_train"])
+        if tsp_test_n_to_train > 0:
+            tsp_test_tasks = []
+            for i in range(tsp_test_n_to_train):
+                rep_index = int(tsp_test_plan["disk_reps"]) + i
+                tsp_test_tasks.append({
+                    "fn": _run_single_tsp_test_rep,
+                    "kwargs": dict(
+                        duration_matrix=tsp_test_plan["duration_matrix"],
+                        n_cities=tsp_test_plan["n_cities"],
+                        hp=tsp_test_plan["hp"],
+                        n_timesteps=tsp_test_plan["n_timesteps"],
+                        timesteps_grid=tsp_test_plan["timesteps_grid"],
+                        seed=int(base_seed) + rep_index,
+                        rep_index=rep_index,
+                        n_repetitions=int(tsp_test_plan["target_reps"]),
+                        metadata_base=tsp_test_plan["metadata_base"],
+                        instance_hash=tsp_test_plan["instance_hash"],
+                        instance_text=tsp_test_plan["instance_text"],
+                    ),
+                })
+            task_groups.append({
+                "key": "TSP_TEST", "desc": "TSP_TEST", "suffix": "",
+                "total": n_timesteps, "tasks": tsp_test_tasks,
+            })
+
+    # ── Run the unified pool ─────────────────────────────────────────────────
+    pool_results = {}
+    if task_groups:
+        cpu_count = os.cpu_count() or 1
+        dop = max(1, cpu_count - max(0, int(os.environ.get("MIN_UNUSED_CPU_CORES", 2))))
+        total_tasks = sum(len(g["tasks"]) for g in task_groups)
+        max_workers = min(total_tasks, dop)
+
+        breakdown = []
+        if pending_settings:
+            breakdown.append(f"{len(pending_settings)} PG setting(s) × {n_repetitions} rep(s)")
+        if bello_n_to_train > 0:
+            breakdown.append(f"BELLO {bello_n_to_train} rep(s)")
+        if tsp_test_n_to_train > 0:
+            breakdown.append(f"TSP_TEST {tsp_test_n_to_train} rep(s)")
         print(f"CPU cores available: {cpu_count}. "
-              f"Total tasks: {total_tasks} "
-              f"({len(pending_settings)} setting(s) × {n_repetitions} rep(s)). "
+              f"Total tasks: {total_tasks} ({'; '.join(breakdown)}). "
               f"Parallel workers: {max_workers}.\n")
         for global_idx, job in pending_settings:
             print(f"Setting {global_idx + 1}/{len(all_setting_jobs)}: {job['curve_label']}")
+        if bello_n_to_train > 0:
+            print(f"Baseline: BELLO ({bello_n_to_train} new rep(s))")
+        if tsp_test_n_to_train > 0:
+            print(f"Experiment: TSP_TEST ({tsp_test_n_to_train} new rep(s))")
         print()
+
         # Up-front report of which network checkpoints the workers will load
         # (emitted before the pool starts so the lines are not interleaved with
-        # the child processes' tqdm bars). Ported from the CartPole fork.
-        if use_saved_disk_networks_checkpoints:
+        # the child processes' tqdm bars). Checkpoint continuation is a
+        # policy-gradient-only feature, so the report covers PG settings only.
+        if use_saved_disk_networks_checkpoints and pending_settings:
             any_checkpoint_loaded = _report_checkpoint_loads(
                 pending_settings=pending_settings,
                 env=env,
@@ -430,19 +611,25 @@ def run_selected_experiments(
                 skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
                 match_training_matrices=match_training_matrices,
             ) > 0
-        _run_pending_parallel(
-            env=env,
-            pending_settings=pending_settings,
-            n_repetitions=n_repetitions,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            max_episode_length=max_episode_length,
-            base_seed=base_seed,
-            setting_results=setting_results,
-            use_saved_disk_networks_checkpoints=use_saved_disk_networks_checkpoints,
-            skip_selection_hyperparameter_match=skip_selection_hyperparameter_match,
-            match_training_matrices=match_training_matrices,
+
+        pool_results = run_parallel_task_groups(
+            task_groups=task_groups, max_workers=max_workers,
         )
+
+    # ── Route policy-gradient results back into setting_results ──────────────
+    for sp, (global_idx, _job) in enumerate(pending_settings):
+        returns_list = [
+            np.asarray(pool_results[(f"PG:{sp}", r)][0], dtype=np.float32)
+            for r in range(n_repetitions)
+        ]
+        ts = np.asarray(pool_results[(f"PG:{sp}", 0)][1], dtype=np.int32)
+        raw_returns = np.asarray(returns_list, dtype=np.float32)
+        lc_mean = np.mean(raw_returns, axis=0)
+        lc_std = (
+            np.std(raw_returns, axis=0, ddof=1)
+            if len(returns_list) > 1 else np.zeros_like(lc_mean)
+        )
+        setting_results[global_idx] = (lc_mean, lc_std, ts, raw_returns)
 
     for algo_upper in algos_needing_save:
         jobs = algo_jobs[algo_upper]
@@ -476,30 +663,25 @@ def run_selected_experiments(
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
-    # ── Bello Pointer-Network baseline ───────────────────────────────────────
-    # Trained on the same fixed instance under the main-repo standards; its mean
-    # curve becomes the benchmark. Disk reuse uses the same matching rules as the
-    # other algorithms, but 'use_existing_disk_data' is always honoured as True
-    # for Bello (a matching BELLO.xlsx short-circuits retraining regardless of
-    # the global flag).
-    if baseline_algo_upper == "BELLO":
-        from .Library_bello_baseline import run_bello_baseline
-
-        bello_result = run_bello_baseline(
-            env=env,
-            global_config=gc,
-            n_repetitions=n_repetitions,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            max_episode_length=max_episode_length,
-            base_seed=base_seed,
-            data_sheets_dir=data_sheets_dir,
-            plots_dir="plots",
-            format_sheets=format_sheets,
-            formatted_sheets=formatted_sheets,
-            match_training_matrices=match_training_matrices,
-            optimum_return=optimum_return,
-        )
+    # ── Bello Pointer-Network baseline (finalize) ─────────────────────────────
+    # BELLO trained its shortfall reps in the shared pool above; assemble the
+    # combined curve here (or reuse the fully-on-disk curve produced by prepare)
+    # and promote its mean curve to the benchmark. Disk reuse uses the same
+    # matching rules as the other algorithms, but a matching BELLO.xlsx always
+    # short-circuits retraining regardless of the global 'use_existing_disk_data'.
+    if bello_plan is not None:
+        if bello_plan["status"] == "ready":
+            bello_result = bello_plan["result"]
+        elif bello_plan["status"] == "train" and bello_n_to_train > 0:
+            from .Library_bello_baseline import finalize_bello_baseline
+            bello_new_reps = [pool_results[("BELLO", i)] for i in range(bello_n_to_train)]
+            bello_result = finalize_bello_baseline(
+                bello_plan, bello_new_reps,
+                base_seed=base_seed, data_sheets_dir=data_sheets_dir, plots_dir="plots",
+                global_config=gc, format_sheets=format_sheets,
+            )
+        else:
+            bello_result = None
         if bello_result is not None:
             lc_mean_bello, _lc_std_bello, ts_bello = bello_result[:3]
             benchmark_steps = np.asarray(ts_bello, dtype=np.int32)
@@ -511,31 +693,26 @@ def run_selected_experiments(
                 pc["benchmark_steps"] = benchmark_steps
                 pc["benchmark_returns"] = smoothed
 
-    # ── TSP-DRL-Test (POMO Attention Model) experiment ────────────────────────
-    # Trained on the same fixed instance by its dedicated runner, with the
-    # hyperparameters defined in Experiment.py's tsp_test_config. Its curve is
-    # drawn as a regular experiment curve next to A2C/SAC/PPO - unless it was
-    # selected as the baseline_model, in which case it becomes the benchmark
-    # curve instead (mirroring the Bello handling above).
+    # ── TSP-DRL-Test (POMO Attention Model) experiment (finalize) ─────────────
+    # TSP_TEST trained its shortfall reps in the shared pool above; assemble the
+    # combined curve here (or reuse the fully-on-disk curve produced by prepare).
+    # Its curve is drawn as a regular experiment curve next to A2C/SAC/PPO -
+    # unless it was selected as the baseline_model, in which case it becomes the
+    # benchmark curve instead (mirroring the Bello handling above).
     tsp_test_result = None
     tsp_test_label = None
-    if any(str(e).upper() == "TSP_TEST" for e in experiments):
-        from .Library_tsp_test_experiment import run_tsp_test_experiment
-
-        tsp_test_result, tsp_test_label = run_tsp_test_experiment(
-            env=env,
-            global_config=gc,
-            algo_config=tsp_test_config,
-            n_timesteps=n_timesteps,
-            eval_interval=eval_interval,
-            max_episode_length=max_episode_length,
-            base_seed=base_seed,
-            data_sheets_dir=data_sheets_dir,
-            plots_dir="plots",
-            format_sheets=format_sheets,
-            formatted_sheets=formatted_sheets,
-            match_training_matrices=match_training_matrices,
-        )
+    if tsp_test_plan is not None:
+        if tsp_test_plan["status"] == "ready":
+            tsp_test_result = tsp_test_plan["result"]
+            tsp_test_label = tsp_test_plan["curve_label"]
+        elif tsp_test_plan["status"] == "train" and tsp_test_n_to_train > 0:
+            from .Library_tsp_test_experiment import finalize_tsp_test_experiment
+            tsp_test_new_reps = [pool_results[("TSP_TEST", i)] for i in range(tsp_test_n_to_train)]
+            tsp_test_result, tsp_test_label = finalize_tsp_test_experiment(
+                tsp_test_plan, tsp_test_new_reps,
+                base_seed=base_seed, data_sheets_dir=data_sheets_dir, plots_dir="plots",
+                global_config=gc, format_sheets=format_sheets,
+            )
         if tsp_test_result is not None and baseline_algo_upper == "TSP_TEST":
             lc_mean_tt, _lc_std_tt, ts_tt = tsp_test_result[:3]
             benchmark_steps = np.asarray(ts_tt, dtype=np.int32)
@@ -1004,6 +1181,7 @@ def _run_single_repetition(
     max_episode_length=500,
     n_timesteps=1000000,
     eval_interval=250,
+    n_eval_episodes=1,
     run_seed=42,
     rep_index=0,
     n_repetitions=1,
@@ -1138,6 +1316,7 @@ def _run_single_repetition(
             progress_bar_desc=f"A2C Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            eval_n_episodes=n_eval_episodes,
             reseed_noise_seed=run_seed,
             full_episode_updates=full_episode_updates,
         )
@@ -1170,6 +1349,7 @@ def _run_single_repetition(
             progress_bar_desc=f"PPO Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            eval_n_episodes=n_eval_episodes,
             reseed_noise_seed=run_seed,
             full_episode_updates=full_episode_updates,
             rollout_steps=rollout_steps,
@@ -1204,6 +1384,7 @@ def _run_single_repetition(
             progress_bar_desc=f"SAC Rep {rep_index + 1}/{n_repetitions}",
             progress_bar_position=rep_index if enable_progress_bar else None,
             shared_step_counter=shared_step_counter,
+            eval_n_episodes=n_eval_episodes,
             reseed_noise_seed=run_seed,
             full_episode_updates=full_episode_updates,
         )

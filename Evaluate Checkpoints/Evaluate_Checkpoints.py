@@ -83,6 +83,10 @@ def experiment(input=None):
             max_equivalency_table_rows=100,
             seed=None,
             print_equivalency_table=False,
+            # DP-solution caching keys on the on-disk trio; absent for inline inputs.
+            sample_data_id=(input.get("file_id") if isinstance(input, dict) else None),
+            sample_data_timestamp=(input.get("timestamp") if isinstance(input, dict) else None),
+            sample_data_dimension=global_config["sample_data_dimension"],
         )
         optimal_cost = None if result is None else result["deterministic"]["cost"]
 

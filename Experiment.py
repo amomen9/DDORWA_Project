@@ -255,7 +255,7 @@ def Test_TSP(input=None, *, overrides=None):
     #   sample_data_id        -> 3-digit trio id; None picks the latest created trio.
     #   sample_data_dimension -> matrix size to load; mandatory when input is None.
     sample_data_id = None
-    sample_data_dimension = 24
+    sample_data_dimension = 80
 
     # Resolve the matrices: a provided ``input`` overrides the on-disk trio.
     if input is None:
@@ -297,6 +297,10 @@ def Test_TSP(input=None, *, overrides=None):
         max_equivalency_table_rows=100,
         seed=None,
         print_equivalency_table=False,
+        # DP-solution caching keys on the on-disk trio; absent for inline inputs.
+        sample_data_id=(input.get("file_id") if isinstance(input, dict) else None),
+        sample_data_timestamp=(input.get("timestamp") if isinstance(input, dict) else None),
+        sample_data_dimension=sample_data_dimension,
     )
     env.destroy_state_table()
     dp_env = copy.deepcopy(env)
@@ -330,7 +334,7 @@ def Test_TSP(input=None, *, overrides=None):
         },
         "benchmark_curve": 1,
         "benchmark_name": "Baseline",
-        "baseline_model": "Bello",      # Bello | TSP_TEST | A2C | PPO | SAC | None (or None) to disable; if set, the model is evaluated on the TSP matrices and its performance is included in the equivalency table and the learning curves plot for comparison with the DP optimal solution and the RL training curves. Bello and TSP_TEST are dedicated-runner baselines (their mean curve becomes the benchmark curve); TSP_TEST normally runs as a regular experiment via included_algorithms instead.
+        "baseline_model": "TSP_TEST",      # Bello | TSP_TEST | A2C | PPO | SAC | None (or None) to disable; if set, the model is evaluated on the TSP matrices and its performance is included in the equivalency table and the learning curves plot for comparison with the DP optimal solution and the RL training curves. Bello and TSP_TEST are dedicated-runner baselines (their mean curve becomes the benchmark curve); TSP_TEST normally runs as a regular experiment via included_algorithms instead.
         "plot_smoothing_window": [1, 101, 201, 251, 351],
         "curve_confidence_interval": 0.95,
         "curve_shaded_area_opacity": 0.05,
@@ -376,6 +380,7 @@ def Test_TSP(input=None, *, overrides=None):
         "PPO": True,
         "SAC": False,
         "TSP_TEST": True,   # TSP-DRL-Test submodule: POMO-trained Attention Model (Kool 2019 + Kwon 2020), the policy-based contender to the Bello baseline. Configured via tsp_test_config below; run by a dedicated runner (Library_tsp_test_experiment) on the same fixed instance, its curve is drawn next to A2C/PPO/SAC and the Bello benchmark.
+    
     }
 
     a2c_config: A2CConfig = {
@@ -402,12 +407,12 @@ def Test_TSP(input=None, *, overrides=None):
         "gamma": [0.99],                    # list of discount factors to sweep
         "actor_lr": [3e-4],                 # actor learning rate(s) to sweep
         "actor_hidden_nn": [[128, 128]],    # actor NN architectures to sweep
-        "critic_lr": [1e-2],                # 4e-3 # critic learning rate(s) to sweep
+        "critic_lr": [1e-3],                # 1e-2 made the critic oscillate (noisy GAE advantages -> zig-zag curves); keep within ~3x of actor_lr
         "critic_hidden_nn": [[128, 128]],   # 512/256 # critic NN architectures to sweep (shrunk: 4-D input needs little critic capacity, far cheaper fwd/bwd)
-        "FULL_EPISODE_UPDATES": [True],
+        "FULL_EPISODE_UPDATES": [True, False],    # True updated on one ~n-step episode at a time (tiny batch -> per-episode overfitting); False uses the rollout_steps buffer below
         "gae_lambda": [0.96],               # 0.96 # GAE lambda parameter which controls the bias-variance trade-off of the Generalized Advantage Estimation (GAE). Default: 0.95. Set to 1.0 to disable GAE and use regular advantage estimation.
         "clip_epsilon": [0.1],              # 0.1  # PPO clipping epsilon which controls the clipping range for the probability ratio in the PPO surrogate objective. Default: 0.2.
-        "n_epochs": [16],                   # 15   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
+        "n_epochs": [10],                   # 16   # of optimisation epochs per rollout which controls how many times we reuse each collected rollout batch of data to update the policy. Default: 10. Set to 1 to skip PPO epoch trials and only do one epoch per rollout.
         "entropy_coef": [0.01],      
         "value_coef": [0.5],                # 0.5 # coefficient for the value loss term in the PPO objective which controls the relative importance of the value function loss compared to the policy loss. Default: 0.5.
         "rollout_steps": [512],             # 1024 # of env steps per rollout (PPO buffer size) which controls how many steps of data we collect in each rollout before we perform policy updates. Default: 2048. Set to a large number (e.g., 1e6) to skip rollout length trials and effectively use the entire episode as one rollout.

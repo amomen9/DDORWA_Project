@@ -6,6 +6,10 @@ top-down (Section 5.4, Ref: slides 19-21) approaches.
 Finds ALL optimal tours (up to a configurable limit).
 """
 
+from itertools import combinations
+
+import numpy as np
+
 from Library.Library_env_elements import subsets_of_size, format_tour
 from Base_Agent import Base_Agent
 
@@ -46,7 +50,7 @@ class TSP_DP_Agent(Base_Agent):
                     "Environment must expose stochastic_duration_matrix for the noise DP solver."
                 )
     
-    def solve(self, method="bottom_up", max_optimal_tours=1000, objective="min"):
+    def solve(self, method="bottom_up", max_optimal_tours=1000, objective="min", reuse_dp=None):
         """Solve the TSP instance.
 
         Parameters
@@ -58,6 +62,11 @@ class TSP_DP_Agent(Base_Agent):
             Maximum number of optimal tours to enumerate.
         objective : str
             "min" to minimize tour cost, "max" to maximize tour cost.
+        reuse_dp : np.ndarray or None
+            Optional preallocated ``(2**(n-1), n-1)`` float64 buffer for the
+            bottom-up cost table. Supplying the same buffer across successive
+            solves (e.g. the best/worst/expected trio) avoids reallocating the
+            large table each time. Ignored by the top-down method.
 
         Returns
         -------
@@ -67,7 +76,7 @@ class TSP_DP_Agent(Base_Agent):
             raise ValueError(f"Unknown objective: {objective}. Expected 'min' or 'max'.")
         maximize = objective == "max"
         if method == "bottom_up":
-            return self._solve_bottom_up(max_optimal_tours, maximize=maximize)
+            return self._solve_bottom_up(max_optimal_tours, maximize=maximize, reuse_dp=reuse_dp)
         elif method == "top_down":
             return self._solve_top_down(max_optimal_tours, maximize=maximize)
         else:
@@ -77,7 +86,16 @@ class TSP_DP_Agent(Base_Agent):
     # Bottom-up DP  (Section 5.3, Ref: slides 16-17)
     # ------------------------------------------------------------------
 
-    def _solve_bottom_up(self, max_optimal_tours=1000, maximize=False):
+    def _city_of_slot(self, slot):
+        """Map a compact slot (0..n-2) back to its city index.
+
+        The depot is excluded from the compact index space; slots enumerate the
+        non-depot cities in increasing order, matching the environment's own
+        column convention (``col = city - 1 if city > depot else city``).
+        """
+        return slot if slot < self.depot else slot + 1
+
+    def _solve_bottom_up(self, max_optimal_tours=1000, maximize=False, reuse_dp=None):
         """
         Bottom-up (iterative) Held-Karp algorithm.
 
@@ -91,6 +109,13 @@ class TSP_DP_Agent(Base_Agent):
         Base case   : C({l}, l) = dist[depot][l]
         Recurrence  : C(S, l)  = min_{m ∈ S\\{l}} { C(S\\{l}, m) + dist[m][l] }
         Final answer: min_{l}  { C(cities\\{depot}, l) + dist[l][depot] }
+
+        Memory: the cost table is indexed over the ``n-1`` non-depot cities
+        (compact "slots"), giving a ``(2**(n-1), n-1)`` float64 array rather than
+        ``(2**n, n)`` -- the always-unset depot bit and the unused depot column
+        are dropped (~2x fewer cells). ``float64`` preserves the 1e-9 tie
+        tolerance used to enumerate all optimal tours. A caller may pass
+        ``reuse_dp`` to recycle one buffer across successive solves.
         """
         n = self.n
         dist = self.duration_matrix
@@ -109,52 +134,58 @@ class TSP_DP_Agent(Base_Agent):
             self.optimal_tours = [[depot, other, depot]]
             return self.optimal_cost, self.optimal_tours
 
-        n_subset_count = 2**n
-        dp = [[INF] * n for _ in range(n_subset_count)]
+        m = n - 1  # number of non-depot cities == number of compact slots
+        city_of = self._city_of_slot
+        shape = (1 << m, m)
+
+        # Compact cost table. Optionally recycle a caller-provided buffer.
+        if reuse_dp is not None and getattr(reuse_dp, "shape", None) == shape:
+            dp = reuse_dp
+            dp.fill(INF)
+        else:
+            dp = np.full(shape, INF, dtype=np.float64)
 
         # Base cases: singleton subsets (Ref: slide 16)
-        for l in range(n):
-            if l == depot:
-                continue
-            dp[2**l][l] = dist[depot][l]
+        for sl in range(m):
+            dp[1 << sl, sl] = dist[depot][city_of(sl)]
 
         # Fill DP table for subsets of increasing size (Ref: slide 17 example)
-        for size in range(2, n):
-            for S in subsets_of_size(n, size, depot=depot):
-                for l in range(n):
-                    if l == depot or not (S // 2**l) % 2:
-                        continue
-                    S_no_l = S - 2**l
+        for size in range(2, m + 1):
+            for combo in combinations(range(m), size):
+                S = 0
+                for b in combo:
+                    S |= 1 << b
+                for sl in combo:
+                    l = city_of(sl)
+                    S_no_l = S ^ (1 << sl)
                     best = INF
-                    for m in range(n):
-                        if m == depot or not (S_no_l // 2**m) % 2:
+                    for sm in combo:
+                        if sm == sl:
                             continue
-                        val = dp[S_no_l][m] + dist[m][l]
+                        val = dp[S_no_l, sm] + dist[city_of(sm)][l]
                         if (val > best) if maximize else (val < best):
                             best = val
-                    dp[S][l] = best
+                    dp[S, sl] = best
 
         # Close the tour by returning to the depot (Ref: slide 16 final step)
-        full = (2**n - 1) - 2**depot  # all non-depot cities included
+        full = (1 << m) - 1  # all non-depot cities included
         best_cost = INF
-        for l in range(n):
-            if l == depot:
-                continue
-            val = dp[full][l] + dist[l][depot]
+        for sl in range(m):
+            val = dp[full, sl] + dist[city_of(sl)][depot]
             if (val > best_cost) if maximize else (val < best_cost):
                 best_cost = val
 
         self.optimal_cost = best_cost
 
         # Find all last cities that achieve the optimum
-        last_cities = [
-            l for l in range(n)
-            if l != depot and abs(dp[full][l] + dist[l][depot] - best_cost) < _EPS
+        last_slots = [
+            sl for sl in range(m)
+            if abs(dp[full, sl] + dist[city_of(sl)][depot] - best_cost) < _EPS
         ]
 
         # Reconstruct all optimal tours via backtracking
         self.optimal_tours = []
-        for last in last_cities:
+        for last in last_slots:
             for path in self._backtrack_bu(
                 dp,
                 full,
@@ -162,7 +193,7 @@ class TSP_DP_Agent(Base_Agent):
                 max_optimal_tours - len(self.optimal_tours),
                 maximize=maximize,
             ):
-                self.optimal_tours.append([depot] + path + [depot])
+                self.optimal_tours.append([depot] + [city_of(s) for s in path] + [depot])
                 if len(self.optimal_tours) >= max_optimal_tours:
                     break
             if len(self.optimal_tours) >= max_optimal_tours:
@@ -170,23 +201,30 @@ class TSP_DP_Agent(Base_Agent):
 
         return self.optimal_cost, self.optimal_tours
 
-    def _backtrack_bu(self, dp, S, l, remaining, maximize=False):
-        """Backtrack through the bottom-up DP table to recover optimal paths."""
+    def _backtrack_bu(self, dp, S, sl, remaining, maximize=False):
+        """Backtrack through the bottom-up DP table to recover optimal paths.
+
+        Works in compact slot space; the returned lists hold slots (the caller
+        maps them back to cities via ``_city_of_slot``).
+        """
         if remaining <= 0:
             return []
-        if S == 2**l:
-            return [[l]]
+        if S == (1 << sl):
+            return [[sl]]
 
-        S_no_l = S - 2**l
-        target = dp[S][l]
+        S_no_l = S ^ (1 << sl)
+        l = self._city_of_slot(sl)
+        target = dp[S, sl]
         paths = []
-        for m in range(self.n):
-            if m == self.depot or not (S_no_l // 2**m) % 2:
-                continue
-            candidate = dp[S_no_l][m] + self.duration_matrix[m][l]
+        rem = S_no_l
+        while rem:
+            low = rem & -rem
+            sm = low.bit_length() - 1
+            rem ^= low
+            candidate = dp[S_no_l, sm] + self.duration_matrix[self._city_of_slot(sm)][l]
             if abs(candidate - target) < _EPS:
-                for sub in self._backtrack_bu(dp, S_no_l, m, remaining - len(paths), maximize=maximize):
-                    paths.append(sub + [l])
+                for sub in self._backtrack_bu(dp, S_no_l, sm, remaining - len(paths), maximize=maximize):
+                    paths.append(sub + [sl])
                     if len(paths) >= remaining:
                         return paths
         return paths
